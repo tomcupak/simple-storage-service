@@ -9,7 +9,10 @@
       "sourceRoot": "libs/domains/src",
       "compilerOptions": {
         "tsConfigPath": "libs/domains/tsconfig.json",
-        "webpack": true
+        "builder": {
+          "type": "rspack"
+        },
+        "typeCheck": true
       }
     },
     "@storage/database": {
@@ -19,7 +22,10 @@
       "sourceRoot": "libs/database/src",
       "compilerOptions": {
         "tsConfigPath": "libs/database/tsconfig.json",
-        "webpack": true
+        "builder": {
+          "type": "rspack"
+        },
+        "typeCheck": true
       }
     },
     "@storage/shared": {
@@ -29,7 +35,10 @@
       "sourceRoot": "libs/shared/src",
       "compilerOptions": {
         "tsConfigPath": "libs/shared/tsconfig.json",
-        "webpack": true
+        "builder": {
+          "type": "rspack"
+        },
+        "typeCheck": true
       }
     },
     "api": {
@@ -39,8 +48,13 @@
       "sourceRoot": "apps/api/src",
       "compilerOptions": {
         "tsConfigPath": "apps/api/tsconfig.json",
-        "webpack": true,
-        "webpackConfigPath": "apps/api/webpack.config.mjs"
+        "builder": {
+          "type": "rspack",
+          "options": {
+            "configPath": "apps/api/rspack.config.mjs"
+          }
+        },
+        "typeCheck": true
       }
     },
     "s3": {
@@ -50,8 +64,13 @@
       "sourceRoot": "apps/s3/src",
       "compilerOptions": {
         "tsConfigPath": "apps/s3/tsconfig.json",
-        "webpack": true,
-        "webpackConfigPath": "apps/s3/webpack.config.mjs"
+        "builder": {
+          "type": "rspack",
+          "options": {
+            "configPath": "apps/s3/rspack.config.mjs"
+          }
+        },
+        "typeCheck": true
       }
     }
   },

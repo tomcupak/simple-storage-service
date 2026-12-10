@@ -6,14 +6,14 @@
 #   docker build -f docker/Dockerfile --target web        -t storage-web .
 #   docker build -f docker/Dockerfile --target standalone -t storage     .
 #
-# The backend is bundled by webpack into a single `main.js` per app, next to a generated
+# The backend is bundled by rspack into a single `main.js` per app, next to a generated
 # package.json listing only what that bundle actually requires at runtime - so each runtime
 # stage installs a handful of packages rather than the whole dev tree.
 
 # ---------------------------------------------------------------- build
 #
 # Always runs on the builder's own platform, even in a multi-platform build: its output - two
-# webpack bundles with node_modules left external, their generated package.json, the SQL
+# rspack bundles with node_modules left external, their generated package.json, the SQL
 # migrations and the static UI - is architecture-neutral. Only the runtime stages, which install
 # the production dependencies (sharp ships a native binary per architecture), run per target
 # platform, so an arm64 image emulates an `npm install` rather than the whole build.
@@ -26,7 +26,7 @@ WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci
 
-COPY tsconfig.json tsconfig.build.json nest-cli.json webpack.common.mjs ./
+COPY tsconfig.json tsconfig.build.json nest-cli.json rspack.common.mjs ./
 COPY apps ./apps
 COPY libs ./libs
 COPY web ./web

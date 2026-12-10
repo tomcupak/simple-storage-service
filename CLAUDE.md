@@ -416,6 +416,17 @@ needs read/write/**delete** scope: the description is a PATCH on the repository 
 read/write token is refused with 403. Missing secrets fail the job rather than skipping the push -
 a release that silently went nowhere is worse than one that failed.
 
+The backend is built by rspack (`"builder": {"type":"rspack"}` in `nest-cli.json`; Nest 12 deprecates
+webpack). Nest's rspack defaults compile with swc, which only strips types, so `typeCheck: true` makes
+the CLI run tsc first and fail the build on a type error. They also keep `node_modules` external
+(`webpack-node-externals`, the one remaining webpack-named devDependency, Nest requires it). Each app's
+`rspack.config.mjs` calls `rspack.common.mjs`, a *factory* extending Nest's defaults - Nest spreads the
+project config over its defaults shallowly, so a plain object would replace `output`/`plugins`/`module`.
+Its small `GeneratePackageJsonPlugin` writes `dist/apps/<app>/package.json` with exactly the externals the
+bundle requests, at their installed versions; the Docker runtime stages install from it.
+`exportsPresence: false` is there because swc erases type-only namespaces (`FooTypes`), which
+`design:paramtypes` metadata still imports.
+
 Only `apps/api` runs the migrations; `apps/s3` expects the schema and is ordered after it.
 `npm run build` builds **both** apps explicitly (`nest build api && nest build s3`) — a bare
 `nest build` in this monorepo has no default project and silently produces nothing.
@@ -483,8 +494,7 @@ Nest 12 packages are ESM-only and Jest can `require()` them only with `--experim
 TypeScript is 6.x (required by `@nestjs/schematics` 12): `tsconfig.json` sets `strict: false`
 explicitly (TS 6 flipped the default, this repo was written without it), lists `types`
 (`node`, `jest`; TS 6 no longer auto-includes `@types/*`) and has no `baseUrl` (deprecated;
-`paths` are relative to the tsconfig). `nest build` needs `webpack`, `webpack-node-externals`,
-`tsconfig-paths-webpack-plugin` and `fork-ts-checker-webpack-plugin` installed as devDependencies.
+`paths` are relative to the tsconfig).
 
 # Ports
 

@@ -1,4 +1,4 @@
-/** The webpack build emits one generated package.json per app, each listing only what that
+/** The rspack build emits one generated package.json per app, each listing only what that
  *  bundle requires at runtime. The standalone image runs both apps out of one directory, so the
  *  two lists are merged into a single install instead of two node_modules trees.
  *
