@@ -470,13 +470,21 @@ match our output.
 # Running Jest (WSL)
 
 `node` is not on PATH by default — prefix every jest invocation with the nvm bin directory of the
-current user (`ls ~/.nvm/versions/node` shows which versions exist; the repo needs >= 26.13):
+current user (`ls ~/.nvm/versions/node` shows which versions exist; the repo needs >= 26.15):
 
 ```bash
-PATH="$HOME/.nvm/versions/node/v26.13.0/bin:$PATH" node_modules/.bin/jest --testPathPatterns="<pattern>" --no-coverage
+PATH="$HOME/.nvm/versions/node/v26.15.0/bin:$PATH" NODE_OPTIONS=--experimental-vm-modules node_modules/.bin/jest --testPathPatterns="<pattern>" --no-coverage
 ```
 
 Note: `--testPathPattern` (singular) is deprecated; use `--testPathPatterns` (plural).
+
+Nest 12 packages are ESM-only and Jest can `require()` them only with `--experimental-vm-modules`
+(`npm test` sets it; a bare `jest` fails with "Must use import to load ES Module").
+TypeScript is 6.x (required by `@nestjs/schematics` 12): `tsconfig.json` sets `strict: false`
+explicitly (TS 6 flipped the default, this repo was written without it), lists `types`
+(`node`, `jest`; TS 6 no longer auto-includes `@types/*`) and has no `baseUrl` (deprecated;
+`paths` are relative to the tsconfig). `nest build` needs `webpack`, `webpack-node-externals`,
+`tsconfig-paths-webpack-plugin` and `fork-ts-checker-webpack-plugin` installed as devDependencies.
 
 # Ports
 
