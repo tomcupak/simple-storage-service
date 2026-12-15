@@ -1,0 +1,36 @@
+{{- if .Values.replication.enabled }}
+# The api container of every node labels its own pod storage/role=leader|follower, which the public
+# Services select on. That is all it may do: get and patch pods, in this namespace only.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "storage.fullname" . }}
+  labels:
+    {{- include "storage.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "storage.fullname" . }}
+  labels:
+    {{- include "storage.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "storage.fullname" . }}
+  labels:
+    {{- include "storage.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "storage.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "storage.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

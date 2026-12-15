@@ -30,3 +30,17 @@ export function parentPrefix(key: string): string {
 	const index = key.replace(/\/$/, '').lastIndexOf('/')
 	return index === -1 ? '' : key.slice(0, index + 1)
 }
+
+/** How long ago something happened, as a short language-neutral amount (`5 s`, `3 min`, `2 h`, `4 d`). */
+export function formatAge(value: string | Date | null | undefined, now: number = Date.now()): string {
+	if (!value) return '—'
+
+	const time = (value instanceof Date ? value : new Date(value)).getTime()
+	if (Number.isNaN(time)) return '—'
+
+	const seconds = Math.max(0, Math.round((now - time) / 1000))
+	if (seconds < 60) return `${seconds} s`
+	if (seconds < 3600) return `${Math.floor(seconds / 60)} min`
+	if (seconds < 86_400) return `${Math.floor(seconds / 3600)} h`
+	return `${Math.floor(seconds / 86_400)} d`
+}

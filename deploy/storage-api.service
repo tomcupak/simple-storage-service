@@ -28,6 +28,9 @@ Environment=MIGRATIONS_CORE_PATH=/opt/storage/api/migrations
 ExecStart=/usr/bin/node --enable-source-maps /opt/storage/api/main.js
 Restart=on-failure
 RestartSec=5
+# With REPLICATION_ENABLED a stopping leader first hands its role to a caught-up follower, which
+# may take up to REPLICATION_HANDOVER_TIMEOUT_SECONDS (default 120): stop must wait longer.
+TimeoutStopSec=150
 
 # The process needs its data directory and nothing else of the filesystem.
 NoNewPrivileges=true

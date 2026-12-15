@@ -27,6 +27,9 @@ import type {
 	MigrationErrorItem,
 	MigrationJobDetail,
 	MigrationJobItem,
+	MissingBlobItem,
+	MissingBlobsResult,
+	NodeItem,
 	ObjectItem,
 	ObjectsControllerV1DeleteV1Params,
 	ObjectsControllerV1ListV1Params,
@@ -34,6 +37,7 @@ import type {
 	PolicyResponse,
 	PresignObjectBody,
 	RefreshBody,
+	ReplicationStatus,
 	SetAccessKeyStatusBody,
 	SetBucketAclBody,
 	SetBucketGrantBody,
@@ -54,6 +58,7 @@ import type {
 import { AccessKeyItemStatus, BucketGrantItemPermissionsItem, BucketItemAcl, BucketItemVersioning, MigrationBucketItemMode, MigrationBucketItemStatus, MigrationJobDetailStatus, UserItemRole, UserItemStatus } from './schema/models'
 import { getObjects } from './schema/objects/objects'
 import { getPolicies } from './schema/policies/policies'
+import { getReplication } from './schema/replication/replication'
 import { getUsage } from './schema/usage/usage'
 import { getUsers } from './schema/users/users'
 
@@ -70,6 +75,7 @@ const accessKeys = getAccessKeys()
 const usage = getUsage()
 const audit = getAudit()
 const migrations = getMigrations()
+const replication = getReplication()
 
 export const UserRole = UserItemRole
 export const UserStatus = UserItemStatus
@@ -110,9 +116,13 @@ export type {
 	MigrationErrorItem,
 	MigrationJobDetail,
 	MigrationJobItem,
+	MissingBlobItem,
+	MissingBlobsResult,
+	NodeItem,
 	ObjectItem,
 	ObjectVersionItem,
 	PolicyResponse,
+	ReplicationStatus,
 	SourceBody,
 	UsageItem,
 	UserItem,
@@ -176,4 +186,7 @@ export const api = {
 	listMigrations: () => migrations.migrationsControllerV1ListV1(),
 	getMigration: (migrationGuid: string) => migrations.migrationsControllerV1GetV1(migrationGuid),
 	cancelMigration: (migrationGuid: string) => migrations.migrationsControllerV1CancelV1(migrationGuid),
+
+	replicationStatus: () => replication.replicationControllerV1StatusV1(),
+	checkMissingBlobs: (limit?: number) => replication.replicationControllerV1MissingBlobsV1({ limit }),
 }

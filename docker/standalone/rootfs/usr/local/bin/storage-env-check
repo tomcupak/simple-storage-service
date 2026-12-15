@@ -109,6 +109,12 @@ if [ -n "$key_id" ] || [ -n "$key_secret" ]; then
 	fi
 fi
 
+# The image embeds one Postgres, so there is nothing for a second node to share: replication
+# (leader lease + blob followers) needs an external, shared database.
+if [ "${REPLICATION_ENABLED:-false}" = 'true' ]; then
+	fail 'REPLICATION_ENABLED=true is not supported by the standalone image: its Postgres is embedded, so it cannot be replicated. Use the api and s3 images with an external Postgres'
+fi
+
 require_port WEB_PORT
 require_port API_PORT
 require_port S3_PORT

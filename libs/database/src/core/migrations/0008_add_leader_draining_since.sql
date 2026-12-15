@@ -1,0 +1,1 @@
+ALTER TABLE "storage_leader" ADD COLUMN "draining_since" timestamp with time zone;

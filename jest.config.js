@@ -14,6 +14,9 @@ module.exports = {
 	coverageDirectory: '<rootDir>/coverage',
 	setupFiles: ['<rootDir>/jestSetEnvs.ts'],
 	setupFilesAfterEnv: ['<rootDir>/jestSetupAfterEnv.ts'],
+	// DB integration tests TRUNCATE between tests; with Postgres in a container on a slow (WSL)
+	// disk, a checkpoint can hold one of those for several seconds - the 5 s default flaked.
+	testTimeout: 15_000,
 	detectOpenHandles: true,
 	forceExit: true,
 }

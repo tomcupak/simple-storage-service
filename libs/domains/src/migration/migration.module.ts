@@ -8,6 +8,7 @@ import { ObjectsModule } from '../objects/objects.module'
 import { ObjectsService } from '../objects/objects.service'
 import { PoliciesModule } from '../policies/policies.module'
 import { PoliciesService } from '../policies/policies.service'
+import { ReplicationRoleService } from '../replication/replication.role.service'
 import { MigrationService } from './migration.service'
 import { MigrationTypes } from './migration.types'
 import { MigrationWorker } from './migration.worker'
@@ -38,7 +39,7 @@ export class MigrationModule {
 				},
 				{
 					provide: MigrationWorker,
-					inject: [DbProvider, CryptographicService, MigrationSourceService, MigrationService, BucketsService, PoliciesService, ObjectsService],
+					inject: [DbProvider, CryptographicService, MigrationSourceService, MigrationService, BucketsService, PoliciesService, ObjectsService, ReplicationRoleService],
 					useFactory: (
 						db: DbProvider,
 						cryptographic: CryptographicService,
@@ -47,7 +48,8 @@ export class MigrationModule {
 						buckets: BucketsService,
 						policies: PoliciesService,
 						objects: ObjectsService,
-					) => new MigrationWorker(config.migration, db, cryptographic, source, migrationService, buckets, policies, objects),
+						role: ReplicationRoleService,
+					) => new MigrationWorker(config.migration, db, cryptographic, source, migrationService, buckets, policies, objects, role),
 				},
 			],
 			exports: [MigrationService],

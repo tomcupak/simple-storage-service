@@ -43,6 +43,27 @@
       "when": 1794399191989,
       "tag": "0005_object_key_byte_order_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797332650576,
+      "tag": "0006_add_replication_nodes",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797333309078,
+      "tag": "0007_add_replication_scan_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797334000496,
+      "tag": "0008_add_leader_draining_since",
+      "breakpoints": true
     }
   ]
 }

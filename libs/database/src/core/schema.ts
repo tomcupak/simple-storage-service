@@ -2,12 +2,15 @@ import { sql } from 'drizzle-orm'
 import {
 	bigint,
 	boolean,
+	check,
 	index,
 	integer,
 	jsonb,
 	pgEnum,
 	pgTable,
 	primaryKey,
+	smallint,
+	text,
 	timestamp,
 	uniqueIndex,
 	uuid,
@@ -163,6 +166,8 @@ export const objectVersion = pgTable('object_version', {
 }, (t) => [
 	uniqueIndex('unique_object_version').on(t.objectGuid, t.versionId),
 	index('idx_object_version_object').on(t.objectGuid),
+	// The follower's incremental scan reads the rows created since a cursor.
+	index('idx_object_version_created_at').on(t.createdAt),
 ])
 
 export const multipartUpload = pgTable('multipart_upload', {
@@ -197,6 +202,7 @@ export const multipartPart = pgTable('multipart_part', {
 	createdAt,
 }, (t) => [
 	primaryKey({ columns: [t.uploadGuid, t.partNumber] }),
+	index('idx_multipart_part_created_at').on(t.createdAt),
 ])
 
 /** Append-only record of who changed what through the management API. Written outside the
@@ -287,4 +293,36 @@ export const migrationJobError = pgTable('migration_job_error', {
 	createdAt,
 }, (t) => [
 	index('idx_migration_job_error_job').on(t.jobGuid),
+])
+
+/** A storage node of a replicated deployment. A node writes its own row (and refreshes
+ *  `heartbeat_at`) so that the others can find it: this table is the service discovery. */
+export const storageNode = pgTable('storage_node', {
+	/** `STORAGE_NODE_ID`. */
+	id: text('id').primaryKey(),
+	/** Where other nodes reach this node's internal blob endpoint. */
+	internalUrl: text('internal_url').notNull(),
+	heartbeatAt: timestamp('heartbeat_at', { withTimezone: true }).notNull(),
+	/** What the follower still has to pull, as of its last reconcile. */
+	missingBlobs: integer('missing_blobs').notNull().default(0),
+	oldestMissingAt: timestamp('oldest_missing_at', { withTimezone: true }),
+	lastReconcileAt: timestamp('last_reconcile_at', { withTimezone: true }),
+	createdAt,
+})
+
+/** Who the leader is: exactly one row, enforced by the check. `expires_at` is compared against
+ *  the database clock only. `epoch` grows whenever the holder changes. */
+export const storageLeader = pgTable('storage_leader', {
+	id: smallint('id').primaryKey(),
+	holderNodeId: text('holder_node_id').notNull(),
+	expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+	epoch: bigint('epoch', { mode: 'number' }).notNull(),
+	/** Set while the leader hands over, so it stops taking writes before the lease moves. */
+	draining: boolean('draining').notNull().default(false),
+	/** When the drain began (database clock): a follower's reconcile only counts for the
+	 *  handover if it started after this. */
+	drainingSince: timestamp('draining_since', { withTimezone: true }),
+	updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+	check('storage_leader_single_row', sql`${t.id} = 1`),
 ])

@@ -174,13 +174,71 @@ ETags (`md5-N`) are not ours. `ObjectsService.put` takes `lastModified` for exac
 controller may expose it. Versioning is applied after the data, so the copy leaves no extra versions.
 The source secret is stored encrypted and the body field is `secretAccessKey`, which audit redacts.
 
+# Replication (HA)
+
+`libs/domains/src/replication`, off unless `REPLICATION_ENABLED` - off, nothing below runs and no
+write path gains a query. Postgres HA is the operator's (CNPG, Patroni, managed); the apps only
+need one writable endpoint. Blobs are replicated by the apps themselves: every node
+(`STORAGE_NODE_ID`) has its own data directory and exactly one node, the **leader**, serves traffic.
+
+- **Leader = lease row** `storage_leader` in the primary database, never `pg_is_in_recovery()` of a
+  local instance (apps connect to `-rw`, or Postgres is managed). Acquire-or-renew is one statement
+  compared against the **database clock**; a node trusts a renewal only until a deadline on its own
+  monotonic clock, so a node cut off from the database steps down before the lease can expire.
+  api and s3 of one node share the node id and both renew. The standalone image refuses replication.
+- **Fence:** every commit that makes a blob referenced (`commitVersion`, the part insert) checks the
+  lease `FOR SHARE` inside its transaction (`assertLeaderInTransaction`), also refusing while
+  `draining`. A refused commit deletes its fresh blob and answers a retryable 503.
+- **Discovery** is the database too: nodes heartbeat into `storage_node` with their internal URL; no
+  peer list is configured.
+- **Transfer:** `apps/api` serves raw blobs (ciphertext, never decrypted) on a separate listener,
+  `REPLICATION_PORT`, a second small Nest app started in `main.ts` - so a public ingress cannot expose
+  it. Requests carry an HMAC of method, path and timestamp under `REPLICATION_SECRET`.
+- **Follower** (`apps/api` only): pulls referenced-but-missing blobs from the leader - new rows by
+  `created_at` with an overlap, plus a periodic full reconcile, which alone catches back-dated
+  (migrated) rows and re-uploaded parts. Downloads land as `<uuid>.tmp-<uuid>` and are renamed after a
+  size check; `listBlobs` hides temp files and GC removes stale ones. Lag goes to `storage_node`.
+- **Read-through:** a node missing a referenced blob asks its peers before answering; nobody having
+  it is `BlobUnavailableError` (503), not `NoSuchKey` - the bytes may come back with a node.
+- **Per role:** GC on a follower only sweeps its own disk (no DB writes); the migration worker runs
+  on the leader and yields its job on losing the role.
+- **Steering traffic:** readiness means "healthy instance", *not* "leader" - a follower that is never
+  Ready breaks a PodDisruptionBudget (draining the leader's node hangs) and StatefulSet rolling
+  updates. Traffic finds the leader separately: `GET /_leader` (200 only when `isLeader()`, i.e. not
+  a follower and not draining; for HAProxy/nginx checks) and, in Kubernetes,
+  `ReplicationKubernetesLabelService` (`apps/api` only, `REPLICATION_KUBERNETES_LABEL=true`, needs
+  `POD_NAME`): it PATCHes the pod's own label `storage/role` (`REPLICATION_KUBERNETES_LABEL_KEY`) to
+  `leader`/`follower` through the in-cluster API (token re-read per call, failures only warn).
+  It reconciles on role change and on `onDrainStart` of the role service, with a 1 s local check and
+  a 60 s re-apply as safety nets, and forces `follower` in `onApplicationShutdown` - after the
+  handover, which runs in `beforeApplicationShutdown`, so the timer must live that long. The Helm
+  chart's public Services select `storage/role: leader`; its Role allows only `get`/`patch` on pods.
+- **Handover** (`ReplicationHandoverService`, `beforeApplicationShutdown` of `apps/api`): a leader
+  shutting down sets `draining` (fences all writes), followers run a full reconcile that starts after
+  `draining_since`, and the lease moves (`epoch + 1`) to one that then misses nothing - or, after
+  `REPLICATION_HANDOVER_TIMEOUT_SECONDS`, to the least-behind follower or nobody. The orchestrator's
+  grace period must exceed that timeout. A crash skips all this; the lease just expires.
+- **Overview:** `GET /v1/replication`, `POST /v1/replication/missing-blobs` (admin, not audited) feed
+  the UI's "Replikace" page; the missing-blob check is about the answering node's disk only.
+
 # Health endpoints
 
-`apps/s3` answers `GET /_health` (liveness) and `GET /_ready` (database + writable data path,
-503 when either fails). The leading underscore is not a legal bucket name, so the paths cannot
+`apps/s3` answers `GET /_health` (liveness), `GET /_ready` (database + writable data path, 503 when
+either fails; independent of the replication role, which the body only reports) and `GET /_leader`
+(200 on the node serving traffic, 503 on a follower or a draining leader, body `{ role, draining }`). The leading underscore is not a legal bucket name, so the paths cannot
 collide with `/:bucket`. The health controller is registered directly in `AppModule.controllers`
 ahead of the S3 controllers — routes of an *imported* module are registered after that list,
 which would put `/_health` behind `/:bucket`.
+
+`apps/api` answers the same three paths (public, `@SkipRateLimit()`, outside `/v1` and Swagger).
+Readiness fails on a **read-only** database too (`DbProvider.health()`: `pg_is_in_recovery()` or
+`transaction_read_only`), so behind an HA endpoint traffic leaves an instance still connected to a
+demoted primary. Errors that mean "the database is not there right now" (`isDbUnavailable`:
+`08xxx`, `25006`, `57P0x`, dropped sockets) are answered 503 by both exception filters - S3
+`ServiceUnavailable`, API `{ code: 'service_unavailable' }` - because SDKs retry a 503 and a
+failover is not a bug. Pooled connections are retired after `POSTGRES_MAX_LIFETIME_SECONDS`, and
+the pool has an `error` listener: without it a connection killed while idle crashes the process.
+Migrations run under a Postgres advisory lock, so several `apps/api` instances may start at once.
 
 # Audit log
 

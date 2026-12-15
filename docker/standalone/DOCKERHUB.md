@@ -156,6 +156,9 @@ version's data key has to stay available for as long as that version exists.
 Everything the applications read from the environment can be set on the container. Defaults are
 what the image ships with.
 
+This image is a single node: `REPLICATION_ENABLED=true` (leader election and blob replication across
+several nodes) is refused at start, because the embedded Postgres cannot be shared.
+
 ### Addresses and ports
 
 | Variable | Default | |
@@ -250,6 +253,7 @@ one is generated on first boot and kept at `/data/.postgres-password`.
 | `POSTGRES_PASSWORD` | generated | Reapplied on every boot, so changing it here changes it |
 | `POSTGRES_PORT` | `5432` | |
 | `POSTGRES_POOL` | `8` | Connections each application keeps open |
+| `POSTGRES_MAX_LIFETIME_SECONDS` | `60` | Seconds a pooled connection lives before it is replaced; `0` disables |
 | `POSTGRES_SHARED_BUFFERS` | `256MB` | |
 | `POSTGRES_MAX_CONNECTIONS` | `100` | |
 | `POSTGRES_EXTRA_ARGS` | — | Passed to the server verbatim, e.g. `-c work_mem=16MB` |

@@ -1,0 +1,37 @@
+storage {{ .Chart.AppVersion }} installed as "{{ include "storage.fullname" . }}" in namespace {{ .Release.Namespace }}.
+
+Nodes:      {{ .Values.replicas }} x StatefulSet {{ include "storage.fullname" . }}{{ if .Values.replication.enabled }} (replication on: all pods are Ready, the leader is labelled {{ include "storage.roleLabelKey" . }}=leader){{ end }}
+Services:   {{ include "storage.fullname" . }}-api   -> management API (port 10410 -> {{ .Values.api.port }})
+            {{ include "storage.fullname" . }}-s3    -> S3 endpoint   (port 10411 -> {{ .Values.s3.port }})
+{{- if .Values.web.enabled }}
+            {{ include "storage.fullname" . }}-web   -> web UI (port 80)
+{{- end }}
+{{- if .Values.ingress.enabled }}
+
+Ingress:
+{{- if .Values.ingress.web.host }}
+  web  {{ include "storage.scheme" . }}://{{ .Values.ingress.web.host }}
+{{- end }}
+{{- if .Values.ingress.api.host }}
+  api  {{ include "storage.scheme" . }}://{{ .Values.ingress.api.host }}
+{{- end }}
+{{- if .Values.ingress.s3.host }}
+  s3   {{ include "storage.scheme" . }}://{{ .Values.ingress.s3.host }}
+{{- end }}
+{{- else }}
+
+No ingress. Try it with port-forwards:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "storage.fullname" . }}-api 10410:10410
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "storage.fullname" . }}-s3 10411:10411
+{{- end }}
+
+Sign in to the UI as {{ .Values.bootstrapAdminEmail }} with the bootstrap password and change it.
+Back up STORAGE_ENCRYPTION_KEY: objects written under it are unreadable without it.
+{{- if .Values.replication.enabled }}
+
+Leader:     kubectl -n {{ .Release.Namespace }} get pods -L {{ include "storage.roleLabelKey" . }}
+            (also GET /_leader on a pod: 200 on the leader, 503 on a follower; GET /v1/replication as admin)
+Maintenance: `kubectl drain <node>` and rolling upgrades are graceful: deleting the leader pod hands the
+lease to a caught-up follower within {{ .Values.replication.handoverTimeoutSeconds }}s (grace period {{ add (int .Values.replication.handoverTimeoutSeconds) (int .Values.replication.terminationGraceMarginSeconds) }}s). Writes answer 503 meanwhile,
+then the label moves. A rolling upgrade causes one or two handovers.
+{{- end }}

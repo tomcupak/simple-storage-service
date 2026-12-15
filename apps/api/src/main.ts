@@ -7,11 +7,13 @@ import { migrateDb } from '@storage/database'
 import { AuthGuard } from '@storage/domains/auth'
 import { RateLimitService } from '@storage/domains/rate-limit'
 import { json, NextFunction, Request, Response, urlencoded } from 'express'
+import { Server } from 'http'
 
 import { ApiExceptionFilter } from './api.exception-filter'
 import { ApiRateLimitGuard } from './api.rate-limit.guard'
 import { config } from './app.config'
 import { AppModule } from './app.module'
+import { ReplicationInternalModule } from './replication/replication.internal.module'
 
 async function bootstrap() {
 	const logger = new Logger('APP')
@@ -55,5 +57,27 @@ async function bootstrap() {
 	})
 
 	await app.listen(config.port, () => logger.log(`Management API listening on port ${config.port}`))
+
+	if (config.replication.enabled) {
+		// A second, minimal application on its own port serves blobs to the other nodes; it is
+		// never mounted on the public one, so an ingress cannot expose it by accident. Started
+		// after the migrations and the public listener, closed with the public listener.
+		const internal = await NestFactory.create(ReplicationInternalModule.forRoot({
+			storage: config.storage,
+			replication: config.replication,
+		}), { bodyParser: false })
+
+		// Nest only runs shutdown hooks for apps that ask; the internal one is closed from the
+		// main app's, so a SIGTERM stops both and only one signal handler is installed.
+		// Nest's shutdown order is onModuleDestroy -> beforeApplicationShutdown (where a leader
+		// hands its lease over, see `ReplicationHandoverService`) -> HTTP servers close ->
+		// onApplicationShutdown. The handover can take up to REPLICATION_HANDOVER_TIMEOUT_SECONDS,
+		// so `terminationGracePeriodSeconds` / `TimeoutStopSec` must be longer than that.
+		app.enableShutdownHooks()
+		const publicServer = app.getHttpAdapter().getHttpServer() as Server
+		publicServer.once('close', () => void internal.close())
+
+		await internal.listen(config.replication.port, () => logger.log(`Internal replication endpoint listening on port ${config.replication.port}`))
+	}
 }
 void bootstrap()

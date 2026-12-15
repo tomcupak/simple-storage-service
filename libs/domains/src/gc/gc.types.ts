@@ -1,4 +1,8 @@
 export namespace GcTypes {
+	/** Temp files of interrupted downloads (`StorageService.writeRaw`) older than this are removed.
+	 *  A download that is still running keeps touching its file, so an hour is far past any live one. */
+	export const TEMP_FILE_MAX_AGE_HOURS = 1
+
 	export interface Config {
 		/** Off leaves the collector registered but never running - a deployment that would
 		 *  rather sweep by hand can still call `collect()`. */
@@ -23,6 +27,8 @@ export namespace GcTypes {
 		reclaimedBytes: number
 		/** Blobs skipped only because they were younger than `blobMinAgeHours`. */
 		skippedYoungBlobs: number
+		/** Leftovers of interrupted replication downloads. */
+		deletedTempFiles: number
 		durationMs: number
 	}
 }

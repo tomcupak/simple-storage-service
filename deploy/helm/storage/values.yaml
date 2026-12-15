@@ -1,0 +1,209 @@
+# Default values of the storage chart. See README.md for what each block means.
+
+nameOverride: ""
+fullnameOverride: ""
+# Used for the pod DNS names of the replication endpoint; change only on a cluster with another domain.
+clusterDomain: cluster.local
+
+image:
+  # Images are published by the release workflow as ghcr.io/<repository>/<target> for each v* tag.
+  registry: ghcr.io
+  repositoryPrefix: tomcupak/simple-storage-service
+  # Empty = the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Number of storage nodes (StatefulSet pods). 1 = an ordinary single-node install.
+# 2 or more needs replication.enabled=true: every pod has its own disk and the nodes replicate
+# blobs between themselves, one of them (the leader) serving traffic. Every pod is Ready; the leader
+# is the one labelled storage/role=leader, which the public Services select.
+replicas: 1
+
+replication:
+  # With replicas=1 this still works (the lone node is always leader); it only adds a lease row and
+  # makes a later scale-up to 2 a plain `replicas` change. Leave it off for a plain install.
+  enabled: false
+  # Shared by all nodes, at least 32 characters; authenticates the internal blob endpoint.
+  # Ignored when secrets.existingSecret is set (key REPLICATION_SECRET).
+  secret: ""
+  port: 10420
+  leaseTtlSeconds: 15
+  pullConcurrency: 4
+  pullIntervalSeconds: 5
+  reconcileIntervalSeconds: 300
+  # How long a leader that is shutting down waits for a follower to catch up before it lets go.
+  # terminationGracePeriodSeconds = this + terminationGraceMarginSeconds.
+  handoverTimeoutSeconds: 120
+  terminationGraceMarginSeconds: 30
+
+# Pod spacing for replicas >= 2: required | preferred | none (by node hostname).
+antiAffinity: required
+# Full affinity block; when set it replaces the one the chart builds from antiAffinity.
+affinity: {}
+nodeSelector: {}
+tolerations: []
+topologySpreadConstraints: []
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+
+# StatefulSet update strategy. Followers are Ready, so a plain RollingUpdate works; it replaces the
+# leader's pod too, which is a graceful handover (see "Upgrading" in the README).
+updateStrategy: RollingUpdate
+
+podDisruptionBudget:
+  # Used when replicas >= 2. Followers are Ready, so one pod may be evicted at a time: a node drain
+  # never takes both nodes, and the leader's eviction is a graceful handover.
+  enabled: true
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+
+persistence:
+  size: 20Gi
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  annotations: {}
+# Where both containers see the blobs; the images default to /data/objects.
+dataPath: /data/objects
+
+# Pod/container security. The api and s3 images run as the `node` user (uid/gid 1000).
+podSecurityContext:
+  fsGroup: 1000
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+probes:
+  # api migrates the schema before it listens, s3 may fail until it exists: the startup probe
+  # (liveness path) gives them failureThreshold * periodSeconds to come up.
+  startup:
+    periodSeconds: 5
+    failureThreshold: 60
+  liveness:
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+  readiness:
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 2
+
+api:
+  port: 10410
+  # Origin of the web UI, for CORS. Empty = derived from ingress.web.host when the ingress is on,
+  # otherwise the application's default (http://localhost:10412) applies.
+  cors: ""
+  maxUploadBytes: 5368709120
+  resources: {}
+  extraEnv: []
+
+s3:
+  port: 10411
+  region: us-east-1
+  # Origin the S3 endpoint is reachable at from outside (base of presigned share links).
+  # Empty = derived from ingress.s3.host; one of the two is required.
+  publicUrl: ""
+  # Base domain for virtual-host style addressing (<bucket>.<domain>); empty = path style only.
+  endpointDomain: ""
+  maxSingleUploadBytes: 5368709120
+  resources: {}
+  extraEnv: []
+
+web:
+  enabled: true
+  replicas: 1
+  port: 80
+  # Where a browser reaches the management API. Empty = derived from ingress.api.host.
+  apiUrl: ""
+  # nginx:alpine starts as root (it writes config.json into its docroot), so no restricted context.
+  podSecurityContext: {}
+  containerSecurityContext: {}
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Credentials. Either give the values here (the chart creates a Secret) or point existingSecret
+# at a Secret you manage. Keys of that Secret:
+#   JWT_SECRET, CRYPTOGRAPHIC_PASSWORD, STORAGE_ENCRYPTION_KEY, BOOTSTRAP_ADMIN_PASSWORD,
+#   REPLICATION_SECRET (replication on), POSTGRES_PASSWORD (external Postgres).
+# STORAGE_ENCRYPTION_KEY wraps every object's data key: back it up, never change it.
+secrets:
+  existingSecret: ""
+  jwtSecret: ""
+  cryptographicPassword: ""
+  storageEncryptionKey: ""
+  bootstrapAdminPassword: ""
+  postgresPassword: ""
+
+bootstrapAdminEmail: admin@storage.local
+
+# Postgres. External by default: host and credentials below. With cnpg.enabled the chart renders a
+# CloudNativePG Cluster (the operator must already be installed) and these are ignored.
+postgres:
+  host: ""
+  port: 5432
+  database: core
+  user: postgres
+  pool: 4
+  maxLifetimeSeconds: 60
+
+cnpg:
+  enabled: false
+  instances: 2
+  storage:
+    size: 20Gi
+    storageClass: ""
+  database: core
+  owner: storage
+  # Extra keys merged into the Cluster spec as-is (resources, backup, affinity, ...).
+  extraSpec: {}
+
+# Valkey (rate limiting). Optional in effect: an unreachable Valkey lets requests through.
+valkey:
+  enabled: true
+  image: valkey/valkey:9-alpine
+  resources: {}
+  # Used when valkey.enabled=false.
+  host: ""
+  port: 6379
+
+# Extra non-secret environment variables for api and s3 (name -> value), e.g. GC_CRON,
+# RATE_LIMIT_MAX. See .env.sample in the repository for the full list. Do not repeat keys the
+# chart already sets.
+config: {}
+# Extra env entries (Kubernetes EnvVar syntax) for both api and s3.
+extraEnv: []
+
+service:
+  type: ClusterIP
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  # Applied to the one Ingress carrying all three hosts. Large uploads need the controller's body
+  # limit and request buffering lifted; examples for ingress-nginx:
+  annotations: {}
+    # nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    # nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    # nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    # nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # Traefik: attach a Middleware with a large buffering.maxRequestBodyBytes instead.
+  web:
+    host: ""
+  api:
+    host: ""
+  s3:
+    host: ""
+  # [{ secretName: storage-tls, hosts: [storage.example.com, ...] }]. Any entry switches the
+  # derived URLs (S3 public URL, API URL, CORS) to https.
+  tls: []

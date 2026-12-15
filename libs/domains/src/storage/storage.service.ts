@@ -120,6 +120,72 @@ export class StorageService {
 		return { stream: stages.reduce<Readable>((stream, stage) => stream.pipe(stage), source), size }
 	}
 
+	/** The bytes exactly as they sit on disk - ciphertext for an encrypted blob, never decrypted.
+	 *  This is what travels between nodes; the wrapped key is in the database, not in the file. */
+	async openRaw(storagePath: string): Promise<StorageTypes.ReadResult> {
+		const absolutePath = this.toRawAbsolute(storagePath)
+
+		// One handle for stat and stream, so a blob deleted in between cannot turn into a
+		// stream error after the headers announced its size.
+		let handle: fs.promises.FileHandle
+		try {
+			handle = await fs.promises.open(absolutePath, 'r')
+		} catch {
+			throw new StorageTypes.BlobNotFoundError(storagePath)
+		}
+
+		try {
+			const stat = await handle.stat()
+			if (!stat.isFile()) throw new StorageTypes.BlobNotFoundError(storagePath)
+			return { stream: handle.createReadStream(), size: stat.size }
+		} catch (err) {
+			await handle.close().catch(() => undefined)
+			throw err
+		}
+	}
+
+	async exists(storagePath: string): Promise<boolean> {
+		const stat = await this.statOrNull(this.toRawAbsolute(storagePath))
+		return stat?.isFile() ?? false
+	}
+
+	/** Stores bytes received from another node under the exact path the database names.
+	 *
+	 *  Written to a temp file next to the target and renamed into place, so a reader never sees
+	 *  a half-written blob and a crash leaves only a temp file. A blob that is already there is
+	 *  left alone (blobs are immutable, so it is the same bytes) and the source is discarded. */
+	async writeRaw(storagePath: string, source: Readable, expectedSize: number): Promise<void> {
+		const absolutePath = this.toRawAbsolute(storagePath)
+
+		if ((await this.statOrNull(absolutePath))?.isFile()) {
+			source.destroy()
+			return
+		}
+
+		await fs.promises.mkdir(path.dirname(absolutePath), { recursive: true })
+		const tempPath = `${absolutePath}.tmp-${crypto.randomUUID()}`
+
+		let received = 0
+		let tooLarge = false
+		source.on('data', (chunk: Buffer) => {
+			received += chunk.length
+			// Cut off at the announced size instead of filling the disk with a runaway body.
+			if (received > expectedSize && !tooLarge) {
+				tooLarge = true
+				source.destroy(new StorageTypes.BlobSizeMismatchError())
+			}
+		})
+
+		try {
+			await pipeline(source, fs.createWriteStream(tempPath))
+			if (received !== expectedSize) throw new StorageTypes.BlobSizeMismatchError()
+			await fs.promises.rename(tempPath, absolutePath)
+		} catch (err) {
+			await fs.promises.rm(tempPath, { force: true }).catch(() => undefined)
+			throw tooLarge ? new StorageTypes.BlobSizeMismatchError() : err
+		}
+	}
+
 	async delete(storagePath: string): Promise<void> {
 		await fs.promises.rm(this.toAbsolute(storagePath), { force: true })
 	}
@@ -182,6 +248,21 @@ export class StorageService {
 	 *  Yielded one at a time rather than collected into an array - a data root holds as many
 	 *  blobs as the deployment holds object versions. */
 	async *listBlobs(): AsyncGenerator<StorageTypes.BlobEntry> {
+		for await (const entry of this.walk()) {
+			if (!StorageTypes.isTempFileName(entry.name)) yield entry.blob
+		}
+	}
+
+	/** The temp files `writeRaw` leaves when a download is interrupted (a crash, a kill), which
+	 *  `listBlobs` deliberately does not report as blobs. Their `storagePath` is only good for
+	 *  `delete`. */
+	async *listTempFiles(): AsyncGenerator<StorageTypes.BlobEntry> {
+		for await (const entry of this.walk()) {
+			if (StorageTypes.isTempFileName(entry.name)) yield entry.blob
+		}
+	}
+
+	private async *walk(): AsyncGenerator<{ name: string, blob: StorageTypes.BlobEntry }> {
 		const root = path.resolve(this.config.dataPath)
 
 		for (const first of await this.readDirNames(root)) {
@@ -192,7 +273,7 @@ export class StorageService {
 					const stat = await this.statOrNull(path.join(directory, name))
 					if (!stat?.isFile()) continue
 
-					yield { storagePath: path.join(first, second, name), modifiedAt: stat.mtime, size: stat.size }
+					yield { name, blob: { storagePath: path.join(first, second, name), modifiedAt: stat.mtime, size: stat.size } }
 				}
 			}
 		}
@@ -219,6 +300,13 @@ export class StorageService {
 	private generateStoragePath(): string {
 		const guid = crypto.randomUUID()
 		return path.join(guid.slice(0, 2), guid.slice(2, 4), guid)
+	}
+
+	/** Raw access takes a path from the network, so on top of the root guard it must be
+	 *  exactly the generated format. */
+	private toRawAbsolute(storagePath: string): string {
+		if (!StorageTypes.isValidStoragePath(storagePath)) throw new StorageTypes.InvalidStoragePathError()
+		return this.toAbsolute(storagePath)
 	}
 
 	private toAbsolute(storagePath: string): string {

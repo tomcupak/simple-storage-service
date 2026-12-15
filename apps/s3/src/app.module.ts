@@ -6,6 +6,7 @@ import { CryptographicModule } from '@storage/domains/cryptographic'
 import { ObjectsModule } from '@storage/domains/objects'
 import { PoliciesModule } from '@storage/domains/policies'
 import { RateLimitModule } from '@storage/domains/rate-limit'
+import { ReplicationModule } from '@storage/domains/replication'
 import { S3Module } from '@storage/domains/s3'
 import { StorageModule } from '@storage/domains/storage'
 import { RequestLogService } from '@storage/shared'
@@ -24,6 +25,7 @@ import { S3VirtualHostMiddleware } from './s3/s3.virtual-host.middleware'
 		DbModule.forRoot({ core: config.db }),
 		CryptographicModule.forRoot(config.cryptographic),
 		StorageModule.forRoot(config.storage),
+		ReplicationModule.forRoot({ replication: config.replication }),
 		RateLimitModule.forRoot({ rateLimit: config.rateLimit, valkey: config.valkey }),
 
 		AccessKeysModule,

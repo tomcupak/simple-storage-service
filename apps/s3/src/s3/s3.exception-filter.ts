@@ -1,7 +1,9 @@
 import { ArgumentsHost, Catch, ExceptionFilter, Logger } from '@nestjs/common'
+import { isDbUnavailable } from '@storage/database'
 import { BucketsTypes } from '@storage/domains/buckets'
 import { ObjectsTypes } from '@storage/domains/objects'
 import { PoliciesTypes } from '@storage/domains/policies'
+import { ReplicationTypes } from '@storage/domains/replication'
 import { S3Exception, S3Types, S3XmlService } from '@storage/domains/s3'
 import { StorageTypes } from '@storage/domains/storage'
 import { UsageTypes } from '@storage/domains/usage'
@@ -36,6 +38,10 @@ const DOMAIN_ERRORS: [new (...args: never[]) => Error, S3Types.ErrorCode][] = [
 	[S3Types.MalformedXmlError, 'MalformedXML'],
 	[S3Types.MalformedBodyError, 'IncompleteBody'],
 	[S3Types.SignatureMismatchError, 'SignatureDoesNotMatch'],
+	// Not the leader: SDKs retry 503, and the retry lands on whichever node leads by then.
+	[ReplicationTypes.NotLeaderError, 'ServiceUnavailable'],
+	// The blob is missing here and on every peer that answered; it may return with a node that is down.
+	[ReplicationTypes.BlobUnavailableError, 'ServiceUnavailable'],
 	[StorageTypes.BlobNotFoundError, 'NoSuchKey'],
 	[StorageTypes.PayloadTooLargeError, 'EntityTooLarge'],
 	// The object is there and its key is right; the deployment cannot open it. That is an
@@ -60,7 +66,16 @@ export class S3ExceptionFilter implements ExceptionFilter {
 
 		const s3Exception = exception instanceof S3Exception ? exception : this.fromDomainError(exception)
 		if (s3Exception) {
+			if (s3Exception.errorCode === 'ServiceUnavailable') res.setHeader('Retry-After', '1')
 			this.send(res, s3Exception)
+			return
+		}
+
+		// A failover or a dropped connection is not a bug; AWS SDKs retry 503 ServiceUnavailable.
+		if (isDbUnavailable(exception)) {
+			this.logger.warn(`Database unavailable: ${exception instanceof Error ? exception.message : 'unknown error'}`)
+			res.setHeader('Retry-After', '1')
+			this.send(res, new S3Exception('ServiceUnavailable'))
 			return
 		}
 

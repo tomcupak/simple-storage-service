@@ -1,3 +1,5 @@
+import { ReplicationTypes } from '../replication/replication.types'
+
 try { process.loadEnvFile() } catch {}
 
 export class ConfigProvider {
@@ -9,6 +11,7 @@ export class ConfigProvider {
 			user: process.env.POSTGRES_USER || 'postgres',
 			password: process.env.POSTGRES_PASSWORD || 'postgres',
 			pool: Number(process.env.POSTGRES_POOL || 4),
+			maxLifetimeSeconds: Number(process.env.POSTGRES_MAX_LIFETIME_SECONDS || 60),
 		},
 		dbMigrationsPath: process.env.MIGRATIONS_CORE_PATH || '../../../libs/database/src/core/migrations',
 	} as const
@@ -93,6 +96,12 @@ export class ConfigProvider {
 			/** How often an idle worker looks for a queued job. */
 			pollIntervalMs: Number(process.env.MIGRATION_POLL_INTERVAL_MS || 5000),
 		},
+	} as const
+
+	/** Several nodes sharing one database, one of them leader at a time. Off by default, which is
+	 *  exactly a single node. An enabled but incomplete setup throws at import. */
+	static replication = {
+		replication: ReplicationTypes.parseConfig(process.env),
 	} as const
 
 	static s3 = {

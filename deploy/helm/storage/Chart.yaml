@@ -1,0 +1,10 @@
+apiVersion: v2
+name: storage
+description: S3-compatible object storage server with a management API and web UI, single node or highly available
+type: application
+version: 0.1.0
+appVersion: "1.3.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/tomcupak/simple-storage-service
+sources:
+  - https://github.com/tomcupak/simple-storage-service

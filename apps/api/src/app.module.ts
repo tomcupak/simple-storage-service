@@ -11,6 +11,7 @@ import { MigrationModule } from '@storage/domains/migration'
 import { ObjectsModule } from '@storage/domains/objects'
 import { PoliciesModule } from '@storage/domains/policies'
 import { RateLimitModule } from '@storage/domains/rate-limit'
+import { ReplicationModule } from '@storage/domains/replication'
 import { S3Module } from '@storage/domains/s3'
 import { StorageModule } from '@storage/domains/storage'
 import { ThumbnailsModule } from '@storage/domains/thumbnails'
@@ -26,9 +27,12 @@ import { AppService } from './app.service'
 import { ApiAuditModule } from './audit/audit.module'
 import { ApiAuthModule } from './auth/auth.module'
 import { ApiBucketsModule } from './buckets/buckets.module'
+import { HealthController } from './health/health.controller'
+import { HealthService } from './health/health.service'
 import { ApiMigrationsModule } from './migrations/migrations.module'
 import { ApiObjectsModule } from './objects/objects.module'
 import { ApiPoliciesModule } from './policies/policies.module'
+import { ApiReplicationModule } from './replication/replication.management.module'
 import { ApiUsageModule } from './usage/usage.module'
 import { ApiUsersModule } from './users/users.module'
 
@@ -38,6 +42,8 @@ import { ApiUsersModule } from './users/users.module'
 		AuthModule.forRoot(config.jwt),
 		CryptographicModule.forRoot(config.cryptographic),
 		StorageModule.forRoot(config.storage),
+		// The follower pulls blobs from the leader; like the sweeper it runs here and not in `apps/s3`.
+		ReplicationModule.forRoot({ replication: config.replication, follower: true }),
 		RateLimitModule.forRoot({ rateLimit: config.rateLimit, valkey: config.valkey }),
 		// Housekeeping runs here and not in `apps/s3`: one sweeper, in the app that is not on
 		// the hot path of every object read.
@@ -63,15 +69,18 @@ import { ApiUsersModule } from './users/users.module'
 		ApiBucketsModule,
 		ApiObjectsModule,
 		ApiMigrationsModule,
+		ApiReplicationModule,
 		ApiPoliciesModule,
 		ApiUsageModule,
 		ApiAuditModule,
 	],
 	controllers: [
 		AppController,
+		HealthController,
 	],
 	providers: [
 		AppService,
+		HealthService,
 		RequestLogService,
 		// Records every handler marked `@Audited(...)`, on success and on failure alike.
 		{ provide: APP_INTERCEPTOR, useClass: AuditInterceptor },

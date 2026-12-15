@@ -149,7 +149,7 @@ export class ObjectsControllerV1 {
 		if (!this.thumbnailsService.isSupported(version.contentType, query.key)) throw new ThumbnailsTypes.ThumbnailUnsupportedError()
 		this.thumbnailsService.assertSourceSize(version.size)
 
-		const payload = await this.objectsService.readPayload({ storagePath: version.storagePath, encryption: version.encryption })
+		const payload = await this.objectsService.readPayload({ storagePath: version.storagePath, size: version.size, encryption: version.encryption })
 		const image = await this.thumbnailsService.render({ stream: payload.stream, contentType: version.contentType, size, key: query.key })
 
 		res.setHeader('ETag', etag)
@@ -177,7 +177,7 @@ export class ObjectsControllerV1 {
 		// A delete marker is a key that is no longer there, not an empty download.
 		if (version.isDeleteMarker || !version.storagePath) throw new ObjectsTypes.ObjectNotFoundError()
 
-		const payload = await this.objectsService.readPayload({ storagePath: version.storagePath, encryption: version.encryption })
+		const payload = await this.objectsService.readPayload({ storagePath: version.storagePath, size: version.size, encryption: version.encryption })
 
 		res.setHeader('Content-Type', version.contentType ?? 'application/octet-stream')
 		res.setHeader('Content-Length', String(payload.size))

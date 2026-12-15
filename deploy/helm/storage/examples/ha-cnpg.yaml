@@ -1,0 +1,54 @@
+# Two storage nodes and a CloudNativePG cluster rendered by this chart. The CloudNativePG operator
+# must already be installed in the cluster (CRD postgresql.cnpg.io).
+#
+#   helm template storage deploy/helm/storage -f deploy/helm/storage/examples/ha-cnpg.yaml
+#
+# The apps connect to <release>-pg-rw with the password the operator generates in <release>-pg-app.
+# Replace every CHANGE-ME.
+
+replicas: 2
+
+replication:
+  enabled: true
+  secret: CHANGE-ME-at-least-32-characters-long-random
+
+cnpg:
+  enabled: true
+  instances: 2
+  storage:
+    size: 20Gi
+    storageClass: ""
+  database: core
+  owner: storage
+  # Anything else CNPG's Cluster spec takes, merged as-is, e.g.:
+  # extraSpec:
+  #   resources:
+  #     requests: { cpu: 500m, memory: 1Gi }
+
+persistence:
+  size: 50Gi
+
+secrets:
+  jwtSecret: CHANGE-ME-random-string
+  cryptographicPassword: CHANGE-ME-at-least-32-characters-long
+  storageEncryptionKey: CHANGE-ME-at-least-32-characters-long
+  bootstrapAdminPassword: CHANGE-ME
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+  web:
+    host: storage.example.com
+  api:
+    host: storage-api.example.com
+  s3:
+    host: s3.example.com
+  tls:
+    - secretName: storage-tls
+      hosts:
+        - storage.example.com
+        - storage-api.example.com
+        - s3.example.com

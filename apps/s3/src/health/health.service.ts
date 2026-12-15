@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common'
-import { DbProvider } from '@storage/database'
+import { DbProvider, DbTypes } from '@storage/database'
+import { ReplicationRoleService } from '@storage/domains/replication'
 import { StorageService } from '@storage/domains/storage'
-import { sql } from 'drizzle-orm'
 
 import { HealthTypes } from './health.types'
 
@@ -18,6 +18,7 @@ export class HealthService {
 	constructor(
 		private readonly db: DbProvider,
 		private readonly storageService: StorageService,
+		private readonly replication: ReplicationRoleService,
 	) {}
 
 	live(): HealthTypes.LivenessResult {
@@ -28,21 +29,31 @@ export class HealthService {
 	 *  rather than reveal the second only once the first is fixed. */
 	async ready(): Promise<HealthTypes.ReadinessResult> {
 		const [database, storage] = await Promise.all([this.checkDatabase(), this.checkStorage()])
+		// Readiness is "this instance is healthy", whatever its role: a follower must be Ready or
+		// a PodDisruptionBudget never counts it and a rolling update waits for it forever. Which
+		// node gets the traffic is `leader()`'s business.
+		const role = this.replication.role
 		const status = database === HealthTypes.Status.ok && storage === HealthTypes.Status.ok
 			? HealthTypes.Status.ok
 			: HealthTypes.Status.failing
 
-		return { status, database, storage }
+		return { status, database, storage, role }
+	}
+
+	/** Is this the node that serves traffic? A single node (replication off) always is; a leader
+	 *  that is handing over (draining) no longer is - traffic moves with the lease. */
+	leader(): HealthTypes.LeaderCheck {
+		return {
+			leading: this.replication.isLeader(),
+			body: { role: this.replication.role, draining: this.replication.isDraining },
+		}
 	}
 
 	private async checkDatabase(): Promise<HealthTypes.Status> {
-		try {
-			await this.db.core.execute(sql`SELECT 1`)
-			return HealthTypes.Status.ok
-		} catch (err) {
-			this.logger.error(err)
-			return HealthTypes.Status.failing
-		}
+		const health = await this.db.health()
+		return health === DbTypes.Health.ok
+			? HealthTypes.Status.ok
+			: health === DbTypes.Health.readOnly ? HealthTypes.Status.readOnly : HealthTypes.Status.failing
 	}
 
 	/** Writable, not merely present: a read-only or full data volume fails every upload while

@@ -74,8 +74,9 @@ Testy potřebují běžící Postgres: integrační i E2E testy se připojují d
 i virtual-host style, pokud je v `.env` vyplněná `S3_ENDPOINT_DOMAIN` (`<bucket>.<domain>`).
 Přihlašuje se SigV4 přes access key vytvořený v UI nebo přes `POST /v1/access-keys`.
 
-Provozní endpointy mimo S3 protokol: `GET /_health` (liveness) a `GET /_ready` (readiness —
-kontroluje databázi i zapisovatelnost datového adresáře, vrací 503 když něco chybí). Podtržítko
+Provozní endpointy mimo S3 protokol: `GET /_health` (liveness), `GET /_ready` (readiness —
+kontroluje databázi i zapisovatelnost datového adresáře, vrací 503 když něco chybí) a `GET /_leader`
+(200 na uzlu, který obsluhuje provoz; s replikací jen na vedoucím, jinak 503). Podtržítko
 na začátku není platný název bucketu, takže cesty nekolidují.
 
 ## Provoz
@@ -146,9 +147,13 @@ Migrace spouští jen `apps/api`; `apps/s3` schéma očekává hotové a startuj
 aplikace sdílejí jeden volume s objekty. Adresu API pro prohlížeč nastavíte přes `WEB_API_URL`
 (zapíše se do `config.json`, který si UI načítá za běhu).
 
+Kubernetes: Helm chart v [deploy/helm/storage](deploy/helm/storage) (jeden uzel i HA s replikací blobů, volitelně CloudNativePG a Ingress).
+
 Bez kontejnerů: `deploy/storage-api.service` a `deploy/storage-s3.service` — postup instalace
 je v komentáři na začátku každé unity.
 
 Obrazy staví `.github/workflows/release.yml` při tagu `v*`.
+
+Replikace a přepínání na druhý server (vysoká dostupnost): [HA.md](HA.md).
 
 Stav implementace a seznam zbývající práce je v [TODO.MD](TODO.MD), konvence projektu v [CLAUDE.md](CLAUDE.md).

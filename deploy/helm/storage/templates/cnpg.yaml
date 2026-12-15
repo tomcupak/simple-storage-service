@@ -1,0 +1,18 @@
+{{- if .Values.cnpg.enabled }}
+# Needs the CloudNativePG operator in the cluster (CRD postgresql.cnpg.io/v1). The operator creates
+# the Service <name>-rw (always the primary) and the Secret <name>-app (username, password).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "storage.cnpgName" . }}
+  labels:
+    {{- include "storage.labels" . | nindent 4 }}
+spec:
+  {{- $spec := dict "instances" (int .Values.cnpg.instances) }}
+  {{- $_ := set $spec "storage" (dict "size" .Values.cnpg.storage.size) }}
+  {{- if .Values.cnpg.storage.storageClass }}
+  {{- $_ := set $spec.storage "storageClass" .Values.cnpg.storage.storageClass }}
+  {{- end }}
+  {{- $_ := set $spec "bootstrap" (dict "initdb" (dict "database" .Values.cnpg.database "owner" .Values.cnpg.owner)) }}
+  {{- toYaml (mergeOverwrite $spec .Values.cnpg.extraSpec) | nindent 2 }}
+{{- end }}

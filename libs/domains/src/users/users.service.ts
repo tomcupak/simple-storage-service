@@ -186,7 +186,16 @@ export class UsersService {
 
 		if (total > 0) return
 
-		await this.create({ email, password, role: UserRole.admin })
+		try {
+			await this.create({ email, password, role: UserRole.admin })
+		} catch (err) {
+			// Two instances starting at once both see an empty table; the loser hits the unique email.
+			if (err instanceof UsersTypes.EmailAlreadyUsedError || isUniqueViolation(err)) {
+				this.logger.log(`Initial admin '${email}' was created by another instance`)
+				return
+			}
+			throw err
+		}
 		this.logger.warn(`Bootstrapped initial admin user '${email}' - change the password after first login`)
 	}
 

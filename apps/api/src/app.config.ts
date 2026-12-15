@@ -20,6 +20,7 @@ export const config = {
 	...ConfigProvider.rateLimit,
 	...ConfigProvider.gc,
 	...ConfigProvider.migration,
+	...ConfigProvider.replication,
 
 	thumbnails: {
 		/** Largest source object a thumbnail is rendered from; bigger ones answer 413. */

@@ -272,6 +272,128 @@ describe('StorageService', () => {
 			expect(found).toEqual([])
 		})
 	})
+
+	describe('temp files of interrupted downloads', () => {
+		const plantTempFile = async (service: StorageService) => {
+			const [blob] = await Promise.all([write(service, payloadOf(5))])
+			const tempPath = `${blob.storagePath}.tmp-${crypto.randomUUID()}`
+			await fs.promises.writeFile(path.join(dataPath, tempPath), 'partial')
+			return { blob, tempPath }
+		}
+
+		it('does not report them as blobs, but lists them separately', async () => {
+			const service = makeService()
+			await service.onApplicationBootstrap()
+			const { blob, tempPath } = await plantTempFile(service)
+
+			const blobs = []
+			for await (const entry of service.listBlobs()) blobs.push(entry.storagePath)
+			const temps = []
+			for await (const entry of service.listTempFiles()) temps.push(entry.storagePath)
+
+			expect(blobs).toEqual([blob.storagePath])
+			expect(temps).toEqual([tempPath])
+		})
+
+		it('removes a listed temp file through delete', async () => {
+			const service = makeService()
+			await service.onApplicationBootstrap()
+			const { tempPath } = await plantTempFile(service)
+
+			await service.delete(tempPath)
+
+			expect(fs.existsSync(path.join(dataPath, tempPath))).toBe(false)
+		})
+	})
+
+	describe('raw access', () => {
+		const rawPath = () => {
+			const guid = crypto.randomUUID()
+			return `${guid.slice(0, 2)}/${guid.slice(2, 4)}/${guid}`
+		}
+
+		it('accepts only the generated path format', () => {
+			expect(StorageTypes.isValidStoragePath(rawPath())).toBe(true)
+			expect(StorageTypes.isValidStoragePath('../etc/passwd')).toBe(false)
+			expect(StorageTypes.isValidStoragePath('aa/bb/../../x')).toBe(false)
+			expect(StorageTypes.isValidStoragePath('test/anything')).toBe(false)
+			expect(StorageTypes.isValidStoragePath('AA/BB/AABB0000-0000-0000-0000-000000000000')).toBe(false)
+			// Directories that do not match the uuid prefix are not what we generate.
+			expect(StorageTypes.isValidStoragePath('aa/bb/ccdd0000-0000-0000-0000-000000000000')).toBe(false)
+			expect(StorageTypes.isValidStoragePath(`${rawPath()}/extra`)).toBe(false)
+		})
+
+		it('opens the bytes on disk undecrypted', async () => {
+			const service = makeService(true)
+			const payload = payloadOf(1000)
+			const written = await write(service, payload)
+
+			const raw = await service.openRaw(written.storagePath)
+
+			expect(raw.size).toBe(payload.length)
+			const onDisk = await fs.promises.readFile(path.join(dataPath, written.storagePath))
+			expect(await collect(raw.stream)).toEqual(onDisk)
+			expect(onDisk.equals(payload)).toBe(false)
+		})
+
+		it('reports a missing blob as not found and exists as false', async () => {
+			const service = makeService()
+			const missing = rawPath()
+
+			await expect(service.openRaw(missing)).rejects.toThrow(StorageTypes.BlobNotFoundError)
+			expect(await service.exists(missing)).toBe(false)
+		})
+
+		it('refuses a malformed path in every raw method', async () => {
+			const service = makeService()
+
+			await expect(service.openRaw('../x')).rejects.toThrow(StorageTypes.InvalidStoragePathError)
+			await expect(service.exists('../x')).rejects.toThrow(StorageTypes.InvalidStoragePathError)
+			await expect(service.writeRaw('../x', Readable.from(['a']), 1)).rejects.toThrow(StorageTypes.InvalidStoragePathError)
+		})
+
+		it('writes a blob at the exact path and leaves no temp file', async () => {
+			const service = makeService()
+			const target = rawPath()
+			const payload = payloadOf(5000)
+
+			await service.writeRaw(target, Readable.from([payload]), payload.length)
+
+			expect(await service.exists(target)).toBe(true)
+			expect(await fs.promises.readFile(path.join(dataPath, target))).toEqual(payload)
+			expect(await fs.promises.readdir(path.dirname(path.join(dataPath, target)))).toEqual([path.basename(target)])
+		})
+
+		it('rejects a short body and removes the temp file', async () => {
+			const service = makeService()
+			const target = rawPath()
+
+			await expect(service.writeRaw(target, Readable.from([Buffer.alloc(10)]), 20)).rejects.toThrow(StorageTypes.BlobSizeMismatchError)
+
+			expect(await service.exists(target)).toBe(false)
+			expect(await countBlobs(dataPath)).toBe(0)
+		})
+
+		it('rejects an over-long body and removes the temp file', async () => {
+			const service = makeService()
+			const target = rawPath()
+
+			await expect(service.writeRaw(target, Readable.from([Buffer.alloc(30)]), 20)).rejects.toThrow(StorageTypes.BlobSizeMismatchError)
+
+			expect(await service.exists(target)).toBe(false)
+			expect(await countBlobs(dataPath)).toBe(0)
+		})
+
+		it('leaves an existing blob untouched', async () => {
+			const service = makeService()
+			const target = rawPath()
+			await service.writeRaw(target, Readable.from([Buffer.from('original')]), 8)
+
+			await service.writeRaw(target, Readable.from([Buffer.from('different')]), 9)
+
+			expect((await fs.promises.readFile(path.join(dataPath, target))).toString()).toBe('original')
+		})
+	})
 })
 
 /** Counts the files under the two-level shard layout, to show a failed write left nothing. */

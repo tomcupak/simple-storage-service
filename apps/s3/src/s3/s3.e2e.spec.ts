@@ -456,7 +456,14 @@ describe('S3 API (AWS SDK)', () => {
 			const response = await fetch(`${endpoint}/_ready`)
 
 			expect(response.status).toBe(200)
-			expect(await response.json()).toEqual({ status: 'ok', database: 'ok', storage: 'ok' })
+			expect(await response.json()).toEqual({ status: 'ok', database: 'ok', storage: 'ok', role: 'disabled' })
+		})
+
+		it('answers the leader probe with 200 when replication is off', async () => {
+			const response = await fetch(`${endpoint}/_leader`)
+
+			expect(response.status).toBe(200)
+			expect(await response.json()).toEqual({ role: 'disabled', draining: false })
 		})
 	})
 })

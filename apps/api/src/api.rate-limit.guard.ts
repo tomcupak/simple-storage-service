@@ -1,6 +1,6 @@
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Injectable } from '@nestjs/common'
 import { Reflector } from '@nestjs/core'
-import { RATE_LIMIT_BUDGET_KEY, RateLimitService, RateLimitTypes } from '@storage/domains/rate-limit'
+import { RATE_LIMIT_BUDGET_KEY, RateLimitService, RateLimitTypes,SKIP_RATE_LIMIT_KEY } from '@storage/domains/rate-limit'
 import { Request, Response } from 'express'
 
 /** Counts every management request against its caller's window. A signed-in user is counted by
@@ -15,6 +15,8 @@ export class ApiRateLimitGuard implements CanActivate {
 	) {}
 
 	async canActivate(context: ExecutionContext): Promise<boolean> {
+		if (this.reflector.getAllAndOverride<boolean | undefined>(SKIP_RATE_LIMIT_KEY, [context.getHandler(), context.getClass()])) return true
+
 		const req = context.switchToHttp().getRequest<Request>()
 		const res = context.switchToHttp().getResponse<Response>()
 

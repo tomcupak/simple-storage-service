@@ -1,19 +1,26 @@
 import { BucketVersioning, DbProvider } from '@storage/database'
 import { TestDatabase, TestSeed } from '@storage/database/testing'
+import { sql } from 'drizzle-orm'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { Readable } from 'stream'
 
+import { ReplicationPeerFetchService } from '../replication/replication.peer-fetch.service'
+import { ReplicationRoleService } from '../replication/replication.role.service'
+import { ReplicationTypes } from '../replication/replication.types'
 import { StorageService } from '../storage/storage.service'
+import { StorageTypes } from '../storage/storage.types'
 import { UsageService } from '../usage/usage.service'
 import { UsageTypes } from '../usage/usage.types'
 import { ObjectsService } from './objects.service'
 import { ObjectsTypes } from './objects.types'
 
 const mockDb = { core: {} } as unknown as DbProvider
-const mockStorageService = { write: jest.fn(), read: jest.fn(), delete: jest.fn() }
+const mockStorageService = { write: jest.fn(), read: jest.fn(), delete: jest.fn(), size: jest.fn(), concat: jest.fn() }
 const mockUsageService = { assertQuota: jest.fn() }
+const mockReplication = { enabled: false, assertLocalLeader: jest.fn(), assertLeaderInTransaction: jest.fn() }
+const mockPeerFetch = { fetchFromPeers: jest.fn() }
 
 const bucket: ObjectsTypes.BucketContext = {
 	guid: 'bucket-guid',
@@ -27,11 +34,169 @@ describe('ObjectsService', () => {
 
 	beforeEach(() => {
 		jest.clearAllMocks()
+		mockReplication.enabled = false
 		service = new ObjectsService(
 			mockDb,
 			mockStorageService as unknown as StorageService,
 			mockUsageService as unknown as UsageService,
+			mockReplication as unknown as ReplicationRoleService,
+			mockPeerFetch as unknown as ReplicationPeerFetchService,
 		)
+	})
+
+	describe('read-through', () => {
+		const PATH = 'aa/bb/aabb0000-0000-0000-0000-000000000000'
+		const readable = { stream: Readable.from(['x']), size: 1 }
+		const notFound = () => new StorageTypes.BlobNotFoundError(PATH)
+		const source = { storagePath: PATH, size: 42, encryption: null } as unknown as ObjectsTypes.ObjectVersionDetail
+
+		it('fetches from peers and retries once when the blob is missing', async () => {
+			mockReplication.enabled = true
+			mockStorageService.read.mockRejectedValueOnce(notFound()).mockResolvedValueOnce(readable)
+			mockPeerFetch.fetchFromPeers.mockResolvedValue(true)
+
+			const result = await service.readPayload({ storagePath: PATH, size: 42, range: { start: 0, end: 0 } })
+
+			expect(result).toBe(readable)
+			expect(mockPeerFetch.fetchFromPeers).toHaveBeenCalledWith(PATH, 42)
+			expect(mockStorageService.read).toHaveBeenCalledTimes(2)
+		})
+
+		it('does not ask peers when the blob is there', async () => {
+			mockReplication.enabled = true
+			mockStorageService.read.mockResolvedValue(readable)
+
+			await service.readPayload({ storagePath: PATH, size: 42 })
+
+			expect(mockPeerFetch.fetchFromPeers).not.toHaveBeenCalled()
+		})
+
+		it('answers BlobUnavailableError when no peer has the blob', async () => {
+			mockReplication.enabled = true
+			mockStorageService.read.mockRejectedValue(notFound())
+			mockPeerFetch.fetchFromPeers.mockResolvedValue(false)
+
+			await expect(service.readPayload({ storagePath: PATH, size: 42 })).rejects.toThrow(ReplicationTypes.BlobUnavailableError)
+			expect(mockStorageService.read).toHaveBeenCalledTimes(1)
+		})
+
+		it('gives up when the blob is still missing after a fetch that claimed success', async () => {
+			mockReplication.enabled = true
+			mockStorageService.read.mockRejectedValue(notFound())
+			mockPeerFetch.fetchFromPeers.mockResolvedValue(true)
+
+			await expect(service.readPayload({ storagePath: PATH, size: 42 })).rejects.toThrow(StorageTypes.BlobNotFoundError)
+			expect(mockStorageService.read).toHaveBeenCalledTimes(2)
+		})
+
+		it('does not touch peers for other errors', async () => {
+			mockReplication.enabled = true
+			mockStorageService.read.mockRejectedValue(new Error('disk on fire'))
+
+			await expect(service.readPayload({ storagePath: PATH, size: 42 })).rejects.toThrow('disk on fire')
+			expect(mockPeerFetch.fetchFromPeers).not.toHaveBeenCalled()
+		})
+
+		it('keeps BlobNotFoundError as it was when replication is off', async () => {
+			mockStorageService.read.mockRejectedValue(notFound())
+
+			await expect(service.readPayload({ storagePath: PATH, size: 42 })).rejects.toThrow(StorageTypes.BlobNotFoundError)
+			expect(mockPeerFetch.fetchFromPeers).not.toHaveBeenCalled()
+		})
+
+		it('reads through for the source of a copy and of a part copy', async () => {
+			mockReplication.enabled = true
+			mockStorageService.read.mockRejectedValue(notFound())
+			mockPeerFetch.fetchFromPeers.mockResolvedValue(false)
+
+			await expect(service.copy({
+				source, target: bucket, key: 'k', metadataDirective: ObjectsTypes.MetadataDirective.copy,
+			})).rejects.toThrow(ReplicationTypes.BlobUnavailableError)
+			await expect(service.uploadPartCopy({ bucket, uploadId: 'u', partNumber: 1, source }))
+				.rejects.toThrow(ReplicationTypes.BlobUnavailableError)
+			expect(mockPeerFetch.fetchFromPeers).toHaveBeenCalledWith(PATH, 42)
+		})
+
+		describe('completing a multipart upload', () => {
+			const part = { storagePath: PATH, size: 7, etag: 'e', encryption: 'none', encryptionKey: null }
+
+			beforeEach(() => {
+				jest.spyOn(service as never, 'requireUpload').mockResolvedValue({ guid: 'upload-guid', key: 'k' } as never)
+				jest.spyOn(service as never, 'matchRequestedParts').mockReturnValue([part] as never)
+				const chain = { from: jest.fn(), where: jest.fn(), orderBy: jest.fn().mockResolvedValue([]) }
+				chain.from.mockReturnValue(chain)
+				chain.where.mockReturnValue(chain)
+				;(mockDb.core as unknown as { select?: jest.Mock }).select = jest.fn().mockReturnValue(chain)
+			})
+
+			it('fetches a missing part before concatenating', async () => {
+				mockReplication.enabled = true
+				mockStorageService.size.mockRejectedValueOnce(notFound()).mockResolvedValueOnce(7)
+				mockPeerFetch.fetchFromPeers.mockResolvedValue(true)
+				mockStorageService.concat.mockRejectedValue(new Error('stop here'))
+
+				await expect(service.completeMultipartUpload({ bucket, uploadId: 'u', parts: [{ partNumber: 1, etag: 'e' }] }))
+					.rejects.toThrow('stop here')
+
+				expect(mockPeerFetch.fetchFromPeers).toHaveBeenCalledWith(PATH, 7)
+				expect(mockStorageService.concat).toHaveBeenCalledTimes(1)
+			})
+
+			it('answers BlobUnavailableError without concatenating when a part is nowhere', async () => {
+				mockReplication.enabled = true
+				mockStorageService.size.mockRejectedValue(notFound())
+				mockPeerFetch.fetchFromPeers.mockResolvedValue(false)
+
+				await expect(service.completeMultipartUpload({ bucket, uploadId: 'u', parts: [{ partNumber: 1, etag: 'e' }] }))
+					.rejects.toThrow(ReplicationTypes.BlobUnavailableError)
+				expect(mockStorageService.concat).not.toHaveBeenCalled()
+			})
+
+			it('does not stat the parts when replication is off', async () => {
+				mockStorageService.concat.mockRejectedValue(new Error('stop here'))
+
+				await expect(service.completeMultipartUpload({ bucket, uploadId: 'u', parts: [{ partNumber: 1, etag: 'e' }] }))
+					.rejects.toThrow('stop here')
+				expect(mockStorageService.size).not.toHaveBeenCalled()
+			})
+		})
+	})
+
+	describe('write fencing', () => {
+		it('rejects a non-leader before the payload is written', async () => {
+			mockReplication.assertLocalLeader.mockImplementationOnce(() => { throw new ReplicationTypes.NotLeaderError() })
+
+			await expect(service.put({ bucket, key: 'a.txt', stream: Readable.from([]) })).rejects.toThrow(ReplicationTypes.NotLeaderError)
+			expect(mockStorageService.write).not.toHaveBeenCalled()
+		})
+
+		it('rejects an upload part on a non-leader before the payload is written', async () => {
+			mockReplication.assertLocalLeader.mockImplementationOnce(() => { throw new ReplicationTypes.NotLeaderError() })
+			jest.spyOn(service as never, 'requireUpload').mockResolvedValue({ guid: 'upload-guid' } as never)
+
+			await expect(service.uploadPart({ bucket, uploadId: 'u', partNumber: 1, stream: Readable.from([]) }))
+				.rejects.toThrow(ReplicationTypes.NotLeaderError)
+			expect(mockStorageService.write).not.toHaveBeenCalled()
+		})
+
+		it('deletes the new blob and rethrows when the fenced commit is refused', async () => {
+			mockUsageService.assertQuota.mockResolvedValue(undefined)
+			mockStorageService.write.mockResolvedValue({ storagePath: 'aa/bb/new', etag: 'e', size: 1, encryption: undefined })
+			mockStorageService.delete.mockResolvedValue(undefined)
+			jest.spyOn(service as never, 'commitVersion').mockRejectedValue(new ReplicationTypes.NotLeaderError() as never)
+
+			await expect(service.put({ bucket, key: 'a.txt', stream: Readable.from(['x']) })).rejects.toThrow(ReplicationTypes.NotLeaderError)
+			expect(mockStorageService.delete).toHaveBeenCalledWith('aa/bb/new')
+		})
+
+		it('keeps the blob when the commit fails for another reason', async () => {
+			mockUsageService.assertQuota.mockResolvedValue(undefined)
+			mockStorageService.write.mockResolvedValue({ storagePath: 'aa/bb/new', etag: 'e', size: 1, encryption: undefined })
+			jest.spyOn(service as never, 'commitVersion').mockRejectedValue(new Error('db down') as never)
+
+			await expect(service.put({ bucket, key: 'a.txt', stream: Readable.from(['x']) })).rejects.toThrow('db down')
+			expect(mockStorageService.delete).not.toHaveBeenCalled()
+		})
 	})
 
 	/** These guards all run before the first DB or disk access, which is exactly the point:
@@ -121,11 +286,31 @@ describe('DB', () => {
 		owner = await seed.user()
 		storageService = new StorageService({ dataPath, encryption: { enabled: false, masterKey: 'test-master-key-32-characters!!!' } })
 		await storageService.onApplicationBootstrap()
-		service = new ObjectsService(provider(), storageService, new UsageService(provider()))
+		service = new ObjectsService(provider(), storageService, new UsageService(provider()), new ReplicationRoleService(ReplicationTypes.DISABLED_CONFIG, provider()), mockPeerFetch as unknown as ReplicationPeerFetchService)
 	})
 
 	afterEach(async () => {
 		await fs.promises.rm(dataPath, { recursive: true, force: true })
+	})
+
+	it('refuses a commit once the lease is gone, removes the blob and leaves no version', async () => {
+		const role = new ReplicationRoleService(
+			{ ...ReplicationTypes.DISABLED_CONFIG, enabled: true, nodeId: 'node-a', internalUrl: 'http://node-a:10420', secret: 'x'.repeat(32) },
+			provider(),
+		)
+		const fenced = new ObjectsService(provider(), storageService, new UsageService(provider()), role, mockPeerFetch as unknown as ReplicationPeerFetchService)
+		await role.tick()
+		// The node still believes it leads (its local deadline has not passed) but the database
+		// has already given the lease away - exactly the case the fence exists for.
+		await testDb.db.execute(sql`UPDATE storage_leader SET holder_node_id = 'node-b', epoch = epoch + 1`)
+		const context = await makeBucket()
+
+		await expect(fenced.put({ bucket: context, key: 'a.txt', stream: Readable.from(['payload']) }))
+			.rejects.toThrow(ReplicationTypes.NotLeaderError)
+
+		await expect(fenced.getVersion({ bucketGuid: context.guid, key: 'a.txt' })).rejects.toThrow(ObjectsTypes.ObjectNotFoundError)
+		const files = await fs.promises.readdir(dataPath, { recursive: true, withFileTypes: true })
+		expect(files.filter((entry) => entry.isFile())).toHaveLength(0)
 	})
 
 	/** The bucket the service is given, rather than the row - `put` takes a context, not a guid. */

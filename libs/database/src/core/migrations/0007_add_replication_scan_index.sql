@@ -1,0 +1,2 @@
+CREATE INDEX "idx_multipart_part_created_at" ON "multipart_part" USING btree ("created_at");--> statement-breakpoint
+CREATE INDEX "idx_object_version_created_at" ON "object_version" USING btree ("created_at");

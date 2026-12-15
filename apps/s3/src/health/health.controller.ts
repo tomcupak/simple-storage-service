@@ -27,4 +27,11 @@ export class HealthControllerV1 {
 			.status(result.status === HealthTypes.Status.ok ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
 			.json(result)
 	}
+
+	@Get(HealthTypes.LEADER_PATH)
+	leader(@Res() res: Response): void {
+		const { leading, body } = this.healthService.leader()
+
+		res.status(leading ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE).json(body)
+	}
 }

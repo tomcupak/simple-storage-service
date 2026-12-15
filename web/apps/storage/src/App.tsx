@@ -11,6 +11,7 @@ import { LoadingPage } from './pages/Loading'
 import { LoginPage } from './pages/Login'
 import { MigrationPage } from './pages/Migration'
 import { ProfilePage } from './pages/Profile'
+import { ReplicationPage } from './pages/Replication'
 import { UsersPage } from './pages/Users'
 import { AuthProvider, useAuth } from './store/auth'
 
@@ -20,6 +21,7 @@ export enum AppPaths {
 	AccessKeys = '/access-keys',
 	Users = '/users',
 	Migration = '/migration',
+	Replication = '/replication',
 	Profile = '/profile',
 }
 
@@ -75,6 +77,7 @@ function Router() {
 					<Route path={AppPaths.Profile} element={<ProfilePage />} />
 					{user.role === UserRole.admin && <Route path={AppPaths.Users} element={<UsersPage />} />}
 					{user.role === UserRole.admin && <Route path={AppPaths.Migration} element={<MigrationPage />} />}
+					{user.role === UserRole.admin && <Route path={AppPaths.Replication} element={<ReplicationPage />} />}
 					<Route path="*" element={<Navigate to={AppPaths.Buckets} replace />} />
 				</Routes>
 			</Layout>

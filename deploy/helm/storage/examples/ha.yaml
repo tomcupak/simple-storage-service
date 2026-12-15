@@ -1,0 +1,57 @@
+# Two storage nodes with blob replication, Postgres HA provided by you (managed service, Patroni,
+# a CNPG cluster you run yourself, ...): postgres.host must be ONE writable endpoint that follows
+# the primary.
+#
+#   helm template storage deploy/helm/storage -f deploy/helm/storage/examples/ha.yaml
+#
+# Replace every CHANGE-ME. Better still: keep the secrets out of this file (secrets.existingSecret).
+
+# Every pod is Ready; the leader carries the label storage/role=leader (kubectl get pods -L storage/role)
+# and the api/s3 Services select it. A PodDisruptionBudget (maxUnavailable 1) is on by default.
+replicas: 2
+
+replication:
+  enabled: true
+  secret: CHANGE-ME-at-least-32-characters-long-random
+  handoverTimeoutSeconds: 120      # grace period = this + terminationGraceMarginSeconds (30)
+
+# required (default): two pods never share a node. Use "preferred" on a cluster with fewer nodes
+# than replicas; "none" to switch it off.
+antiAffinity: required
+
+persistence:
+  size: 50Gi
+  storageClass: local-path          # a local disk per node is the point; no shared storage needed
+
+postgres:
+  host: pg-rw.databases.svc.cluster.local
+  database: core
+  user: storage
+
+secrets:
+  jwtSecret: CHANGE-ME-random-string
+  cryptographicPassword: CHANGE-ME-at-least-32-characters-long
+  storageEncryptionKey: CHANGE-ME-at-least-32-characters-long   # identical on every node by construction
+  bootstrapAdminPassword: CHANGE-ME
+  postgresPassword: CHANGE-ME
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  web:
+    host: storage.example.com
+  api:
+    host: storage-api.example.com
+  s3:
+    host: s3.example.com
+  tls:
+    - secretName: storage-tls
+      hosts:
+        - storage.example.com
+        - storage-api.example.com
+        - s3.example.com

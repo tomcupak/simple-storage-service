@@ -6,6 +6,34 @@ import { AuthService } from '../auth/auth.service'
 import { UsersService } from './users.service'
 import { UsersTypes } from './users.types'
 
+describe('bootstrapAdmin race', () => {
+	const mockSelectChain = (total: number) => ({
+		select: jest.fn().mockReturnValue({ from: jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue([{ value: total }]) }) }),
+	})
+	const makeService = (insertError?: unknown) => {
+		const insert = jest.fn().mockReturnValue({
+			values: jest.fn().mockReturnValue({
+				returning: insertError
+					? jest.fn().mockRejectedValue(insertError)
+					: jest.fn().mockResolvedValue([{ guid: 'g', email: 'admin@test.local', role: UserRole.admin, status: UserStatus.active }]),
+			}),
+		})
+		const db = { core: { ...mockSelectChain(0), insert } }
+		const authService = { hashPassword: jest.fn().mockReturnValue('hash') }
+		return new UsersService(db as unknown as DbProvider, authService as unknown as AuthService)
+	}
+
+	it('tolerates losing the race to another instance', async () => {
+		const unique = Object.assign(new Error('Failed query'), { cause: Object.assign(new Error('duplicate'), { code: '23505' }) })
+
+		await expect(makeService(unique).bootstrapAdmin({ email: 'admin@test.local', password: 'admin12345' })).resolves.toBeUndefined()
+	})
+
+	it('still surfaces any other failure', async () => {
+		await expect(makeService(new Error('boom')).bootstrapAdmin({ email: 'admin@test.local', password: 'admin12345' })).rejects.toThrow('boom')
+	})
+})
+
 describe('DB', () => {
 	let testDb: TestDatabase
 	let seed: TestSeed

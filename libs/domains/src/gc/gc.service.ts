@@ -5,6 +5,8 @@ import { CronJob } from 'cron'
 import { and, eq, isNotNull, lt } from 'drizzle-orm'
 
 import { ObjectsService } from '../objects/objects.service'
+import { ReplicationRoleService } from '../replication/replication.role.service'
+import { ReplicationTypes } from '../replication/replication.types'
 import { StorageService } from '../storage/storage.service'
 import { GcTypes } from './gc.types'
 
@@ -19,7 +21,12 @@ const HOUR_MS = 60 * 60 * 1000
  *
  *  The sweep is deliberately one-directional: it only removes what the database does not claim,
  *  and never writes a row to match a file it found. A blob without a row is garbage; a row
- *  without a blob is a fault to be investigated, not to be papered over here. */
+ *  without a blob is a fault to be investigated, not to be papered over here.
+ *
+ *  With replication on, the role decides what a run does, read once when the run starts. The
+ *  leader (or a single node) does everything. A follower only sweeps its own disk: it never
+ *  aborts an upload, which writes to the shared database and is the leader's business, and its
+ *  blobs are judged against the same rows and the same age margin as anywhere else. */
 @Injectable()
 export class GcService {
 	private static readonly JOB_NAME = 'storage-gc'
@@ -33,6 +40,7 @@ export class GcService {
 		private readonly storageService: StorageService,
 		private readonly objectsService: ObjectsService,
 		private readonly schedulerRegistry: SchedulerRegistry,
+		private readonly role: ReplicationRoleService,
 	) {}
 
 	onApplicationBootstrap(): void {
@@ -56,22 +64,24 @@ export class GcService {
 		}
 	}
 
-	/** One full sweep: abandoned uploads first, then the blobs nothing points at - in that
-	 *  order, so the parts released by an abort are collected in the same run. */
+	/** One sweep: abandoned uploads first (leader only), then the blobs nothing points at - in
+	 *  that order, so the parts released by an abort are collected in the same run. */
 	async collect(): Promise<GcTypes.Result> {
 		if (this.running) {
 			this.logger.warn('Garbage collection is already running - skipping this run')
-			return { abortedUploads: 0, deletedBlobs: 0, reclaimedBytes: 0, skippedYoungBlobs: 0, durationMs: 0 }
+			return { abortedUploads: 0, deletedBlobs: 0, reclaimedBytes: 0, skippedYoungBlobs: 0, deletedTempFiles: 0, durationMs: 0 }
 		}
 
 		this.running = true
 		const startedAt = Date.now()
+		const follower = this.role.role === ReplicationTypes.Role.follower
 
 		try {
-			const abortedUploads = await this.abortAbandonedUploads()
+			const abortedUploads = follower ? 0 : await this.abortAbandonedUploads()
 			const blobs = await this.collectOrphanedBlobs()
+			const deletedTempFiles = await this.collectTempFiles()
 
-			const result: GcTypes.Result = { abortedUploads, ...blobs, durationMs: Date.now() - startedAt }
+			const result: GcTypes.Result = { abortedUploads, ...blobs, deletedTempFiles, durationMs: Date.now() - startedAt }
 			this.logger.log(JSON.stringify(result))
 
 			return result
@@ -140,6 +150,26 @@ export class GcService {
 		}
 
 		return { deletedBlobs, reclaimedBytes, skippedYoungBlobs }
+	}
+
+	/** Removes the temp files an interrupted replication download left behind. They are not blobs
+	 *  (`listBlobs` skips them) and no row can point at them, so age is the only criterion. */
+	private async collectTempFiles(): Promise<number> {
+		const olderThan = new Date(Date.now() - GcTypes.TEMP_FILE_MAX_AGE_HOURS * HOUR_MS)
+		let deleted = 0
+
+		for await (const file of this.storageService.listTempFiles()) {
+			if (file.modifiedAt > olderThan) continue
+
+			try {
+				await this.storageService.delete(file.storagePath)
+				deleted += 1
+			} catch (err) {
+				this.logger.error(`Could not delete temp file ${file.storagePath}`, this.stackOf(err))
+			}
+		}
+
+		return deleted
 	}
 
 	/** A thrown value is `unknown`; only an `Error` carries a stack worth logging. */

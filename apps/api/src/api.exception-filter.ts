@@ -1,10 +1,12 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common'
+import { isDbUnavailable } from '@storage/database'
 import { AccessKeysTypes } from '@storage/domains/access-keys'
 import { AuthTypes } from '@storage/domains/auth'
 import { BucketsTypes } from '@storage/domains/buckets'
 import { MigrationTypes } from '@storage/domains/migration'
 import { ObjectsTypes } from '@storage/domains/objects'
 import { PoliciesTypes } from '@storage/domains/policies'
+import { ReplicationTypes } from '@storage/domains/replication'
 import { StorageTypes } from '@storage/domains/storage'
 import { ThumbnailsTypes } from '@storage/domains/thumbnails'
 import { UsageTypes } from '@storage/domains/usage'
@@ -64,6 +66,11 @@ const DOMAIN_ERRORS: [new (...args: never[]) => Error, HttpStatus][] = [
 	[MigrationTypes.MigrationAlreadyRunningError, HttpStatus.BAD_REQUEST],
 	[MigrationTypes.MigrationNotCancellableError, HttpStatus.BAD_REQUEST],
 	[MigrationTypes.MigrationNotFoundError, HttpStatus.NOT_FOUND],
+
+	// Not the leader (any more): retryable, the request belongs on whichever node leads now.
+	[ReplicationTypes.NotLeaderError, HttpStatus.SERVICE_UNAVAILABLE],
+	// A blob this node lacks and no peer has (yet): the object exists, so not a 404.
+	[ReplicationTypes.BlobUnavailableError, HttpStatus.SERVICE_UNAVAILABLE],
 ]
 
 @Catch()
@@ -86,7 +93,16 @@ export class ApiExceptionFilter implements ExceptionFilter {
 
 		const match = DOMAIN_ERRORS.find(([type]) => exception instanceof type)
 		if (match) {
+			if (match[1] === HttpStatus.SERVICE_UNAVAILABLE) res.setHeader('Retry-After', '1')
 			res.status(match[1]).json({ code: (exception as { code?: string }).code ?? 'unknown_error' })
+			return
+		}
+
+		// A failover or a dropped connection is not a bug: tell the client to retry shortly.
+		if (isDbUnavailable(exception)) {
+			this.logger.warn(`Database unavailable: ${exception instanceof Error ? exception.message : 'unknown error'}`)
+			res.setHeader('Retry-After', '1')
+			res.status(HttpStatus.SERVICE_UNAVAILABLE).json({ code: 'service_unavailable' })
 			return
 		}
 

@@ -135,7 +135,7 @@ export class S3ObjectControllerV1 {
 		this.requestService.assertConditions({ req, etag: version.etag, lastModified: version.lastModified })
 
 		const range = this.requestService.parseRange(req, version.size)
-		const payload = await this.objectsService.readPayload({ storagePath: version.storagePath ?? '', range, encryption: version.encryption })
+		const payload = await this.objectsService.readPayload({ storagePath: version.storagePath ?? '', size: version.size, range, encryption: version.encryption })
 
 		this.responseService.applyObjectHeaders({ res, version, overrides: this.requestService.responseOverrides(req) })
 		res.setHeader('Content-Length', String(payload.size))

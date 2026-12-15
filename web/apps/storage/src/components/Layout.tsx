@@ -22,6 +22,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 						<>
 							<NavLink to={AppPaths.Users} className={linkClass}>{t('nav.users')}</NavLink>
 							<NavLink to={AppPaths.Migration} className={linkClass}>{t('nav.migration')}</NavLink>
+							<NavLink to={AppPaths.Replication} className={linkClass}>{t('nav.replication')}</NavLink>
 						</>
 					)}
 					<NavLink to={AppPaths.Profile} className={linkClass}>{t('nav.profile')}</NavLink>

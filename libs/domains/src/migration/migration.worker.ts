@@ -16,6 +16,8 @@ import { CryptographicService } from '../cryptographic/cryptographic.service'
 import { ObjectsService } from '../objects/objects.service'
 import { ObjectsTypes } from '../objects/objects.types'
 import { PoliciesService } from '../policies/policies.service'
+import { ReplicationRoleService } from '../replication/replication.role.service'
+import { ReplicationTypes } from '../replication/replication.types'
 import { MigrationService } from './migration.service'
 import { MigrationTypes } from './migration.types'
 import { MigrationSourceService } from './migration-source.service'
@@ -31,6 +33,9 @@ interface JobContext {
 	errorCount: number
 	/** Set by the heartbeat when the job is no longer ours to run (cancelled, or taken over). */
 	stopped: boolean
+	/** Set when this node lost the leader role: the job is left exactly as it is (still
+	 *  `running`, no progress written for the page in flight) so the new leader resumes it. */
+	yielded: boolean
 }
 
 interface Tally {
@@ -48,12 +53,21 @@ type Target = ObjectsTypes.BucketContext
  *  is alive with a heartbeat. A `running` job whose heartbeat went stale - its process died or
  *  was restarted - is simply claimed again, and the work resumes from the last persisted page.
  *  Resuming is safe because every object is first compared with what is already stored: an
- *  object of the same size and modification time is a copy that already happened. */
+ *  object of the same size and modification time is a copy that already happened.
+ *
+ *  With replication on it works only while this node is the leader - the copy is a stream of
+ *  writes, which a follower is not allowed to make. Losing the role stops the job in place
+ *  without touching its status: the heartbeat goes stale and the new leader claims it, which is
+ *  the resume path a crash takes too. */
 @Injectable()
 export class MigrationWorker {
 	private logger = new Logger(MigrationWorker.name)
 	private timer?: NodeJS.Timeout
 	private destroyed = false
+	/** A tick is in progress (claiming or running a job); its end schedules the next one. */
+	private polling = false
+	private current?: JobContext
+	private unsubscribe?: () => void
 
 	constructor(
 		private readonly config: MigrationTypes.Config,
@@ -64,6 +78,7 @@ export class MigrationWorker {
 		private readonly bucketsService: BucketsService,
 		private readonly policiesService: PoliciesService,
 		private readonly objectsService: ObjectsService,
+		private readonly role: ReplicationRoleService,
 	) {}
 
 	onApplicationBootstrap(): void {
@@ -72,6 +87,10 @@ export class MigrationWorker {
 			return
 		}
 
+		this.unsubscribe = this.role.onRoleChange(({ role }) => {
+			if (role === ReplicationTypes.Role.follower) this.yieldLeadership()
+			else this.schedule()
+		})
 		this.schedule()
 	}
 
@@ -79,18 +98,22 @@ export class MigrationWorker {
 	 *  whichever worker starts next resumes it. */
 	onModuleDestroy(): void {
 		this.destroyed = true
+		this.unsubscribe?.()
 		clearTimeout(this.timer)
+		this.timer = undefined
 	}
 
 	/** One poll: claim a job if there is one and run it to the end. The next poll is only
 	 *  scheduled afterwards, so an instance never runs two jobs at once. */
 	async tick(): Promise<void> {
+		this.polling = true
 		try {
-			const job = await this.claimNext()
+			const job = this.mayRun() ? await this.claimNext() : null
 			if (job) await this.run(job)
 		} catch (err) {
 			this.logger.error('Migration worker tick failed', err instanceof Error ? err.stack : undefined)
 		} finally {
+			this.polling = false
 			this.schedule()
 		}
 	}
@@ -126,7 +149,9 @@ export class MigrationWorker {
 			accessKeyId: job.sourceAccessKeyId,
 			secretAccessKey: this.cryptographic.decrypt(job.sourceSecret),
 		})
-		const ctx: JobContext = { job, client, errorCount: await this.countErrors(job.guid), stopped: false }
+		const ctx: JobContext = { job, client, errorCount: await this.countErrors(job.guid), stopped: false, yielded: false }
+		this.current = ctx
+		if (!this.mayRun()) this.yieldJob(ctx)
 		const heartbeat = setInterval(() => void this.beat(ctx), MigrationTypes.HEARTBEAT_INTERVAL_MS)
 
 		try {
@@ -143,6 +168,7 @@ export class MigrationWorker {
 				// Checked before each bucket, not only inside one: otherwise a job cancelled between
 				// two buckets would still create the next one before noticing.
 				if (await this.isCancelled(ctx) || await this.migrateBucket(ctx, bucket) === 'cancelled') {
+					if (ctx.yielded) return
 					await this.markUnfinishedBuckets({ jobGuid: job.guid, status: MigrationBucketStatus.cancelled })
 					return
 				}
@@ -150,6 +176,8 @@ export class MigrationWorker {
 
 			await this.finish({ jobGuid: job.guid, status: MigrationJobStatus.completed })
 		} catch (err) {
+			if (ctx.yielded) return
+
 			const reason = this.reasonOf(err)
 			this.logger.error(`Migration ${job.guid} failed: ${reason}`, err instanceof Error ? err.stack : undefined)
 
@@ -158,18 +186,46 @@ export class MigrationWorker {
 			await this.finish({ jobGuid: job.guid, status: MigrationJobStatus.failed, error: reason })
 		} finally {
 			clearInterval(heartbeat)
+			this.current = undefined
 			this.source.close(client)
 		}
 	}
 
+	/** Replication off, or this node leads. */
+	private mayRun(): boolean {
+		return this.role.role !== ReplicationTypes.Role.follower
+	}
+
+	/** One pending poll at most, and none while a tick is running (its end schedules) or while
+	 *  this node is a follower (the role change to leader schedules). */
 	private schedule(): void {
-		if (this.destroyed) return
-		this.timer = setTimeout(() => void this.tick(), this.config.pollIntervalMs)
+		if (this.destroyed || this.timer || this.polling || !this.mayRun()) return
+
+		this.timer = setTimeout(() => {
+			this.timer = undefined
+			void this.tick()
+		}, this.config.pollIntervalMs)
+	}
+
+	/** Lost the leader role: stop polling and stop the job in progress, if any. */
+	private yieldLeadership(): void {
+		clearTimeout(this.timer)
+		this.timer = undefined
+		if (this.current) this.yieldJob(this.current)
+	}
+
+	private yieldJob(ctx: JobContext): void {
+		this.logger.warn(`No longer the leader: stopping migration ${ctx.job.guid} for the new leader to resume`)
+		ctx.yielded = true
+		ctx.stopped = true
 	}
 
 	/** Refreshes the heartbeat. An update that touches nothing means the job is no longer
 	 *  `running` - it was cancelled - which is how a worker learns to stop mid-page. */
 	private async beat(ctx: JobContext): Promise<void> {
+		// A yielded job must not look alive: its stale heartbeat is what lets the new leader claim it.
+		if (ctx.yielded) return
+
 		try {
 			const alive = await this.db.core
 				.update(coreSchema.migrationJob)
@@ -218,6 +274,7 @@ export class MigrationWorker {
 			await this.updateBucket(row.guid, { status: MigrationBucketStatus.completed })
 			return 'done'
 		} catch (err) {
+			if (ctx.yielded) return 'cancelled'
 			if (this.isSourceLost(err)) throw err
 
 			this.logger.error(`Bucket ${row.sourceName} of migration ${ctx.job.guid} failed: ${this.reasonOf(err)}`)
@@ -334,6 +391,9 @@ export class MigrationWorker {
 				if (!ctx.stopped) await this.copyOne({ ctx, row, target, object, tally })
 			})
 
+			// Objects of this page were skipped or failed on a fence: progress past it would lose them.
+			if (ctx.yielded) return 'cancelled'
+
 			await this.db.core
 				.update(coreSchema.migrationJobBucket)
 				.set({
@@ -398,6 +458,8 @@ export class MigrationWorker {
 			tally.bytes += object.size
 		} catch (err) {
 			if (this.isSourceLost(err)) throw err
+			// A write refused because the role was lost is not the object's fault; the page is repeated.
+			if (ctx.yielded) return
 
 			tally.failed += 1
 			await this.recordError({ ctx, row, key: object.key, err })

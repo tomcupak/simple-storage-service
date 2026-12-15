@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "storage.fullname" . }}
+  labels:
+    {{- include "storage.labels" . | nindent 4 }}
+data:
+  API_PORT: {{ .Values.api.port | quote }}
+  API_MAX_UPLOAD_BYTES: {{ .Values.api.maxUploadBytes | int64 | quote }}
+  S3_PORT: {{ .Values.s3.port | quote }}
+  S3_REGION: {{ .Values.s3.region | quote }}
+  S3_PUBLIC_URL: {{ include "storage.s3PublicUrl" . | quote }}
+  S3_ENDPOINT_DOMAIN: {{ .Values.s3.endpointDomain | quote }}
+  S3_MAX_SINGLE_UPLOAD_BYTES: {{ .Values.s3.maxSingleUploadBytes | int64 | quote }}
+  POSTGRES_HOST: {{ include "storage.postgresHost" . | quote }}
+  POSTGRES_PORT: {{ (ternary 5432 .Values.postgres.port .Values.cnpg.enabled) | quote }}
+  POSTGRES_DB: {{ (ternary .Values.cnpg.database .Values.postgres.database .Values.cnpg.enabled) | quote }}
+  POSTGRES_USER: {{ (ternary .Values.cnpg.owner .Values.postgres.user .Values.cnpg.enabled) | quote }}
+  POSTGRES_POOL: {{ .Values.postgres.pool | quote }}
+  POSTGRES_MAX_LIFETIME_SECONDS: {{ .Values.postgres.maxLifetimeSeconds | quote }}
+  {{- if .Values.valkey.enabled }}
+  VALKEY_HOST: {{ printf "%s-valkey" (include "storage.fullname" .) | quote }}
+  VALKEY_PORT: "6379"
+  {{- else }}
+  VALKEY_HOST: {{ .Values.valkey.host | quote }}
+  VALKEY_PORT: {{ .Values.valkey.port | quote }}
+  {{- end }}
+  STORAGE_DATA_PATH: {{ .Values.dataPath | quote }}
+  BOOTSTRAP_ADMIN_EMAIL: {{ .Values.bootstrapAdminEmail | quote }}
+  {{- with (include "storage.cors" .) }}
+  CORS: {{ . | quote }}
+  {{- end }}
+  REPLICATION_ENABLED: {{ ternary "true" "false" .Values.replication.enabled | quote }}
+  {{- if .Values.replication.enabled }}
+  REPLICATION_PORT: {{ .Values.replication.port | quote }}
+  REPLICATION_LEASE_TTL_SECONDS: {{ .Values.replication.leaseTtlSeconds | quote }}
+  REPLICATION_PULL_CONCURRENCY: {{ .Values.replication.pullConcurrency | quote }}
+  REPLICATION_PULL_INTERVAL_SECONDS: {{ .Values.replication.pullIntervalSeconds | quote }}
+  REPLICATION_RECONCILE_INTERVAL_SECONDS: {{ .Values.replication.reconcileIntervalSeconds | quote }}
+  REPLICATION_HANDOVER_TIMEOUT_SECONDS: {{ .Values.replication.handoverTimeoutSeconds | quote }}
+  # The api container labels its own pod storage/role=leader|follower; the public Services select the leader.
+  REPLICATION_KUBERNETES_LABEL: "true"
+  REPLICATION_KUBERNETES_LABEL_KEY: {{ include "storage.roleLabelKey" . | quote }}
+  {{- end }}
+  {{- range $key, $value := .Values.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}

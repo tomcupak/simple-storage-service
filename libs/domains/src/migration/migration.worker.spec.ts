@@ -12,6 +12,9 @@ import { ObjectsService } from '../objects/objects.service'
 import { ObjectsTypes } from '../objects/objects.types'
 import { PoliciesService } from '../policies/policies.service'
 import { PoliciesTypes } from '../policies/policies.types'
+import { ReplicationPeerFetchService } from '../replication/replication.peer-fetch.service'
+import { ReplicationRoleService } from '../replication/replication.role.service'
+import { ReplicationTypes } from '../replication/replication.types'
 import { StorageService } from '../storage/storage.service'
 import { UsageService } from '../usage/usage.service'
 import { MigrationService } from './migration.service'
@@ -33,7 +36,7 @@ const makeExisting = (overrides: Partial<ObjectsTypes.ObjectVersionDetail>): Obj
 }) as ObjectsTypes.ObjectVersionDetail
 
 describe('MigrationWorker', () => {
-	const worker = new MigrationWorker(config, mockDb, null, null as never, null, null, null, null)
+	const worker = new MigrationWorker(config, mockDb, null, null as never, null, null, null, null, null)
 	const decide = (args: { existing: ObjectsTypes.ObjectVersionDetail | null, mode?: MigrationBucketMode, overwrite?: boolean, size?: number }) =>
 		worker['decide']({
 			existing: args.existing,
@@ -106,9 +109,9 @@ describe('DB', () => {
 
 		buckets = new BucketsService(provider())
 		const policies = new PoliciesService(provider())
-		objects = new ObjectsService(provider(), storage, new UsageService(provider()))
+		objects = new ObjectsService(provider(), storage, new UsageService(provider()), new ReplicationRoleService(ReplicationTypes.DISABLED_CONFIG, provider()), {} as ReplicationPeerFetchService)
 		const migrationService = new MigrationService(provider(), crypto, mockSource as unknown as MigrationSourceService, buckets, policies)
-		worker = new MigrationWorker(config, provider(), crypto, mockSource as unknown as MigrationSourceService, migrationService, buckets, policies, objects)
+		worker = new MigrationWorker(config, provider(), crypto, mockSource as unknown as MigrationSourceService, migrationService, buckets, policies, objects, new ReplicationRoleService(ReplicationTypes.DISABLED_CONFIG, provider()))
 
 		mockSource.getPolicy.mockResolvedValue(null)
 		mockSource.getVersioning.mockResolvedValue(null)
@@ -203,6 +206,88 @@ describe('DB', () => {
 			await makeJob({ status: MigrationJobStatus.completed })
 			await makeJob({ status: MigrationJobStatus.cancelled })
 			expect(await worker.claimNext()).toBeNull()
+		})
+	})
+
+	describe('leadership', () => {
+		type Listener = Parameters<ReplicationRoleService['onRoleChange']>[0]
+		let role: { role: ReplicationTypes.Role, onRoleChange: jest.Mock }
+		let listener: Listener
+		let guarded: MigrationWorker
+
+		const changeRole = (next: ReplicationTypes.Role) => {
+			const previous = role.role
+			role.role = next
+			listener({ role: next, previous, epoch: 1 })
+		}
+
+		beforeEach(() => {
+			role = {
+				role: ReplicationTypes.Role.leader,
+				onRoleChange: jest.fn((fn: Listener) => {
+					listener = fn
+					return jest.fn()
+				}),
+			}
+			const migrationService = new MigrationService(provider(), crypto, mockSource as unknown as MigrationSourceService, buckets, new PoliciesService(provider()))
+			guarded = new MigrationWorker(config, provider(), crypto, mockSource as unknown as MigrationSourceService, migrationService, buckets, new PoliciesService(provider()), objects, role as unknown as ReplicationRoleService)
+		})
+
+		afterEach(() => {
+			guarded.onModuleDestroy()
+			jest.useRealTimers()
+		})
+
+		it('polls only while it leads: starts on gaining the role, stops on losing it', () => {
+			jest.useFakeTimers()
+			role.role = ReplicationTypes.Role.follower
+			guarded.onApplicationBootstrap()
+			expect(jest.getTimerCount()).toBe(0)
+
+			changeRole(ReplicationTypes.Role.leader)
+			expect(jest.getTimerCount()).toBe(1)
+
+			changeRole(ReplicationTypes.Role.leader)
+			expect(jest.getTimerCount()).toBe(1)
+
+			changeRole(ReplicationTypes.Role.follower)
+			expect(jest.getTimerCount()).toBe(0)
+		})
+
+		it('does not claim a job while it is a follower', async () => {
+			role.role = ReplicationTypes.Role.follower
+			const queued = await makeJob()
+
+			await guarded.tick()
+
+			const { job } = await reload(queued.guid)
+			expect(job.status).toBe(MigrationJobStatus.queued)
+		})
+
+		it('stops a running job on losing the role and leaves it for the new leader, without progress for the page in flight', async () => {
+			serveSource({ 'a.txt': { body: 'aaa' }, 'b.txt': { body: 'bbb' }, 'c.txt': { body: 'ccc' } }, 2, () => changeRole(ReplicationTypes.Role.follower))
+			guarded.onApplicationBootstrap()
+			const job = await makeJob({ status: MigrationJobStatus.running })
+			await makeJobBucket(job.guid)
+
+			await guarded.run(job)
+
+			const { job: after, rows } = await reload(job.guid)
+			expect(after.status).toBe(MigrationJobStatus.running)
+			expect(after.finishedAt).toBeNull()
+			expect(rows[0].status).toBe(MigrationBucketStatus.running)
+			expect(rows[0].continuationToken).toBeNull()
+			expect(rows[0].objectsFailed).toBe(0)
+
+			// Once the heartbeat is stale the new leader claims it and carries on to the end.
+			await testDb.db.execute(sql`UPDATE migration_job SET heartbeat_at = now() - interval '1 hour'`)
+			role.role = ReplicationTypes.Role.disabled
+			const claimed = await worker.claimNext()
+			expect(claimed?.guid).toBe(job.guid)
+			await worker.run(claimed)
+
+			const { job: done } = await reload(job.guid)
+			expect(done.status).toBe(MigrationJobStatus.completed)
 		})
 	})
 

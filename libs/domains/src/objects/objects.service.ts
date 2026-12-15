@@ -5,6 +5,9 @@ import { and, asc, desc, eq, gt, SQL,sql } from 'drizzle-orm'
 import { AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Readable } from 'stream'
 
+import { ReplicationPeerFetchService } from '../replication/replication.peer-fetch.service'
+import { ReplicationRoleService } from '../replication/replication.role.service'
+import { ReplicationTypes } from '../replication/replication.types'
 import { StorageService } from '../storage/storage.service'
 import { StorageTypes } from '../storage/storage.types'
 import { UsageService } from '../usage/usage.service'
@@ -28,6 +31,8 @@ export class ObjectsService {
 		private db: DbProvider,
 		private storageService: StorageService,
 		private usageService: UsageService,
+		private replication: ReplicationRoleService,
+		private peerFetch: ReplicationPeerFetchService,
 	) {}
 
 	/** Lists the latest version of every key in a bucket, collapsing `delimiter`-separated
@@ -201,6 +206,8 @@ export class ObjectsService {
 	async put({ bucket, key, stream, contentMd5, accessKeyId, declaredLength, maxBytes, lastModified, ...headers }: ObjectsTypes.PutObjectParams): Promise<ObjectsTypes.PutObjectResult> {
 		this.assertValidKey(key)
 		this.assertWithinMaxBytes(declaredLength, maxBytes)
+		// A node that knows it is not the leader answers 503 now, before accepting the payload.
+		this.replication.assertLocalLeader()
 		// Rejecting an announced over-quota write up front saves streaming a payload that would
 		// only be deleted again; the real size is re-checked once it is on disk, because a
 		// client's `Content-Length` is a claim, not a guarantee.
@@ -217,7 +224,7 @@ export class ObjectsService {
 		}
 
 		const versionId = this.nextVersionId(bucket.versioning)
-		const replaced = await this.commitVersion({
+		const replaced = await this.commitFenced(written.storagePath, () => this.commitVersion({
 			bucket,
 			key,
 			versionId,
@@ -230,7 +237,7 @@ export class ObjectsService {
 				...this.toEncryptionColumns(written.encryption),
 				...this.toVersionColumns(headers),
 			},
-		})
+		}))
 
 		await this.deleteBlobs(replaced)
 
@@ -247,7 +254,7 @@ export class ObjectsService {
 	} & ObjectsTypes.ObjectHeaders): Promise<ObjectsTypes.PutObjectResult & { lastModified: Date }> {
 		if (!source.storagePath) throw new ObjectsTypes.ObjectNotFoundError()
 
-		const { stream } = await this.storageService.read(source.storagePath, { encryption: source.encryption })
+		const { stream } = await this.readThrough(source.storagePath, source.size, () => this.storageService.read(source.storagePath ?? '', { encryption: source.encryption }))
 		const inherited: ObjectsTypes.ObjectHeaders = metadataDirective === ObjectsTypes.MetadataDirective.replace
 			? headers
 			: {
@@ -289,12 +296,14 @@ export class ObjectsService {
 	/** Opens the stored payload, optionally a byte range of it. The encryption descriptor comes
 	 *  from the version row: it is what makes the blob readable, and it is per version rather
 	 *  than per deployment. */
-	async readPayload({ storagePath, range, encryption }: {
+	async readPayload({ storagePath, size, range, encryption }: {
 		storagePath: string
+		/** The whole object's size (not the range's): what a peer is asked to deliver. */
+		size: number
 		range?: StorageTypes.ReadRange
 		encryption?: StorageTypes.BlobEncryption | null
 	}): Promise<StorageTypes.ReadResult> {
-		return this.storageService.read(storagePath, { range, encryption })
+		return this.readThrough(storagePath, size, () => this.storageService.read(storagePath, { range, encryption }))
 	}
 
 	/** `DeleteObject`: a hard delete in an unversioned bucket, a delete marker otherwise.
@@ -506,6 +515,7 @@ export class ObjectsService {
 		const upload = await this.requireUpload({ bucketGuid: bucket.guid, uploadId })
 		if (partNumber < 1 || partNumber > 10_000) throw new ObjectsTypes.InvalidPartError()
 		this.assertWithinMaxBytes(declaredLength, maxBytes)
+		this.replication.assertLocalLeader()
 
 		// Parts occupy disk from the moment they land, so they count against the quota now
 		// rather than at `CompleteMultipartUpload`.
@@ -534,13 +544,16 @@ export class ObjectsService {
 			...this.toEncryptionColumns(written.encryption),
 		}
 
-		await this.db.core
-			.insert(coreSchema.multipartPart)
-			.values({ uploadGuid: upload.guid, partNumber, ...partValues })
-			.onConflictDoUpdate({
-				target: [coreSchema.multipartPart.uploadGuid, coreSchema.multipartPart.partNumber],
-				set: partValues,
-			})
+		await this.commitFenced(written.storagePath, () => this.db.core.transaction(async (tx) => {
+			await this.replication.assertLeaderInTransaction(tx)
+			await tx
+				.insert(coreSchema.multipartPart)
+				.values({ uploadGuid: upload.guid, partNumber, ...partValues })
+				.onConflictDoUpdate({
+					target: [coreSchema.multipartPart.uploadGuid, coreSchema.multipartPart.partNumber],
+					set: partValues,
+				})
+		}))
 
 		if (previous) await this.deleteBlobs([previous.storagePath])
 
@@ -557,7 +570,7 @@ export class ObjectsService {
 	}): Promise<{ etag: string, size: number, encryption?: StorageTypes.BlobEncryption, lastModified: Date }> {
 		if (!source.storagePath) throw new ObjectsTypes.ObjectNotFoundError()
 
-		const { stream } = await this.storageService.read(source.storagePath, { range, encryption: source.encryption })
+		const { stream } = await this.readThrough(source.storagePath, source.size, () => this.storageService.read(source.storagePath ?? '', { range, encryption: source.encryption }))
 		const result = await this.uploadPart({ bucket, uploadId, partNumber, stream })
 
 		return { ...result, lastModified: source.lastModified }
@@ -581,6 +594,12 @@ export class ObjectsService {
 
 		const ordered = this.matchRequestedParts({ requested: parts, stored })
 
+		this.replication.assertLocalLeader()
+		if (this.replication.enabled) {
+			// concat opens the parts one after another; checking up front means a part that has to
+			// come from a peer is fetched before the output blob exists, not half way through it.
+			for (const part of ordered) await this.readThrough(part.storagePath, part.size, () => this.storageService.size(part.storagePath))
+		}
 		const concatenated = await this.storageService.concat(ordered.map((part) => ({
 			storagePath: part.storagePath,
 			encryption: this.toBlobEncryption(part),
@@ -588,7 +607,7 @@ export class ObjectsService {
 		const etag = this.multipartEtag(ordered.map((part) => part.etag))
 		const versionId = this.nextVersionId(bucket.versioning)
 
-		const replaced = await this.commitVersion({
+		const replaced = await this.commitFenced(concatenated.storagePath, () => this.commitVersion({
 			bucket,
 			key: upload.key,
 			versionId,
@@ -605,7 +624,7 @@ export class ObjectsService {
 				storageClass: upload.storageClass,
 				metadata: upload.metadata,
 			},
-		})
+		}))
 
 		await this.db.core
 			.update(coreSchema.multipartUpload)
@@ -744,6 +763,22 @@ export class ObjectsService {
 		return row?.value ?? 0
 	}
 
+	/** Runs a commit that makes a freshly written blob referenced. When the commit is refused
+	 *  because this node lost the lease, nothing points at the blob, so it is removed (best
+	 *  effort, like the quota failure path - the GC would get it otherwise) and the error goes on. */
+	private async commitFenced<T>(storagePath: string, commit: () => Promise<T>): Promise<T> {
+		try {
+			return await commit()
+		} catch (err) {
+			if (err instanceof ReplicationTypes.NotLeaderError) {
+				try {
+					await this.storageService.delete(storagePath)
+				} catch { /* left for the GC */ }
+			}
+			throw err
+		}
+	}
+
 	/** Inserts a new version row and points the key at it, replacing the `null` version when the
 	 *  bucket is not versioned. Returns the storage paths the caller must now delete. */
 	private async commitVersion({ bucket, key, versionId, values }: {
@@ -753,6 +788,8 @@ export class ObjectsService {
 		values: Partial<typeof coreSchema.objectVersion.$inferInsert> & { etag: string }
 	}): Promise<string[]> {
 		return this.db.core.transaction(async (tx) => {
+			await this.replication.assertLeaderInTransaction(tx)
+
 			const [objectRow] = await tx
 				.insert(coreSchema.object)
 				.values({ bucketGuid: bucket.guid, key })
@@ -1076,6 +1113,20 @@ export class ObjectsService {
 			storageClass: version.storageClass,
 			metadata: version.metadata as Record<string, string> | null,
 			lastModified: version.createdAt,
+		}
+	}
+
+	/** Runs a blob read; with replication on, a blob this node lacks is first looked for on the
+	 *  other nodes and the read retried once. Nobody having it is `BlobUnavailableError` (503),
+	 *  not a missing object: the bytes may return with a node that is down. Off, a missing blob
+	 *  propagates as `BlobNotFoundError`, as it always did. */
+	private async readThrough<T>(storagePath: string | null, size: number, read: () => Promise<T>): Promise<T> {
+		try {
+			return await read()
+		} catch (err) {
+			if (!this.replication.enabled || !storagePath || !(err instanceof StorageTypes.BlobNotFoundError)) throw err
+			if (!(await this.peerFetch.fetchFromPeers(storagePath, size))) throw new ReplicationTypes.BlobUnavailableError()
+			return read()
 		}
 	}
 

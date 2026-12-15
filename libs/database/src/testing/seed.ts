@@ -91,4 +91,24 @@ export class TestSeed {
 
 		return { object: linked, version: objectVersion }
 	}
+
+	/** A node of a replicated deployment, heartbeating now unless told otherwise. */
+	async storageNode(overrides: Partial<typeof coreSchema.storageNode.$inferInsert> & { id: string }) {
+		const [row] = await this.db
+			.insert(coreSchema.storageNode)
+			.values({ internalUrl: `http://${overrides.id}:10420`, heartbeatAt: new Date(), ...overrides })
+			.returning()
+
+		return row
+	}
+
+	/** The single `storage_leader` row, held by `holderNodeId` for an hour unless told otherwise. */
+	async storageLeader({ holderNodeId, ...overrides }: { holderNodeId: string } & Partial<typeof coreSchema.storageLeader.$inferInsert>) {
+		const [row] = await this.db
+			.insert(coreSchema.storageLeader)
+			.values({ id: 1, holderNodeId, expiresAt: new Date(Date.now() + 3600_000), epoch: 1, ...overrides })
+			.returning()
+
+		return row
+	}
 }

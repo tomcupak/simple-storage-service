@@ -71,7 +71,28 @@ export namespace StorageTypes {
 		size: number
 	}
 
+	/** Exactly what `generateStoragePath` produces: two directories of two hex digits, which are
+	 *  the first four characters of the uuid file name. Anything else is not a blob of ours, which
+	 *  is what keeps the raw access (replication) from being pointed at arbitrary files. */
+	export const STORAGE_PATH_PATTERN = /^([0-9a-f]{2})\/([0-9a-f]{2})\/\1\2[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+	/** What `writeRaw` leaves behind when a download is interrupted: `<blob name>.tmp-<uuid>`. */
+	export const TEMP_FILE_PATTERN = /^[0-9a-f-]{36}\.tmp-[0-9a-f-]{36}$/
+
+	export function isTempFileName(name: string): boolean {
+		return TEMP_FILE_PATTERN.test(name)
+	}
+
+	export function isValidStoragePath(storagePath: string): boolean {
+		return STORAGE_PATH_PATTERN.test(storagePath)
+	}
+
 	export class BlobNotFoundError extends Error { public code = 'blob_not_found' }
+	/** A raw blob operation was asked for a path that is not in the generated format. */
+	export class InvalidStoragePathError extends Error { public code = 'invalid_storage_path' }
+	/** A raw blob arrived with a different byte count than the row announces - truncated in
+	 *  transit, or not the blob the row points at. Nothing is stored. */
+	export class BlobSizeMismatchError extends Error { public code = 'blob_size_mismatch' }
 	export class PayloadTooLargeError extends Error { public code = 'payload_too_large' }
 	/** The stored data key could not be unwrapped - almost always a changed master key. */
 	export class EncryptionKeyError extends Error { public code = 'encryption_key_invalid' }

@@ -55,7 +55,7 @@ export class S3LoggingMiddleware implements NestMiddleware {
 
 	private isProbe(req: Request): boolean {
 		const [path] = req.originalUrl.split('?')
-		return path === `/${HealthTypes.LIVENESS_PATH}` || path === `/${HealthTypes.READINESS_PATH}`
+		return [HealthTypes.LIVENESS_PATH, HealthTypes.READINESS_PATH, HealthTypes.LEADER_PATH].some((probe) => path === `/${probe}`)
 	}
 
 	private numeric(value: string | number | string[] | undefined): number | undefined {
