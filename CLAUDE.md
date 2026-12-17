@@ -539,10 +539,10 @@ match our output.
 # Running Jest (WSL)
 
 `node` is not on PATH by default — prefix every jest invocation with the nvm bin directory of the
-current user (`ls ~/.nvm/versions/node` shows which versions exist; the repo needs >= 26.15):
+current user (`ls ~/.nvm/versions/node` shows which versions exist; the repo needs >= 26.15.1):
 
 ```bash
-PATH="$HOME/.nvm/versions/node/v26.15.0/bin:$PATH" NODE_OPTIONS=--experimental-vm-modules node_modules/.bin/jest --testPathPatterns="<pattern>" --no-coverage
+PATH="$HOME/.nvm/versions/node/v26.15.1/bin:$PATH" NODE_OPTIONS=--experimental-vm-modules node_modules/.bin/jest --testPathPatterns="<pattern>" --no-coverage
 ```
 
 Note: `--testPathPattern` (singular) is deprecated; use `--testPathPatterns` (plural).
